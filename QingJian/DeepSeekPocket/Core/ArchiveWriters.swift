@@ -187,8 +187,15 @@ final class StreamingZipWriter {
     private static func dosStamp(_ date: Date) -> (time: UInt16, date: UInt16) {
         let parts = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
         let year = max(1980, min(2107, parts.year ?? 1980))
-        let time = UInt16(((parts.hour ?? 0) << 11) | ((parts.minute ?? 0) << 5) | ((parts.second ?? 0) / 2))
-        let day = UInt16(((year - 1980) << 9) | ((parts.month ?? 1) << 5) | (parts.day ?? 1))
+        let hour = UInt16(parts.hour ?? 0)
+        let minute = UInt16(parts.minute ?? 0)
+        let twoSecondIntervals = UInt16((parts.second ?? 0) / 2)
+        let time = (hour << 11) | (minute << 5) | twoSecondIntervals
+
+        let yearOffset = UInt16(year - 1980)
+        let month = UInt16(parts.month ?? 1)
+        let dayOfMonth = UInt16(parts.day ?? 1)
+        let day = (yearOffset << 9) | (month << 5) | dayOfMonth
         return (time, day)
     }
 
