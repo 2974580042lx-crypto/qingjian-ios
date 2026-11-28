@@ -353,6 +353,11 @@ final class WebSearchClient: @unchecked Sendable {
         var failures: [LinkFailure] = []
         for url in urls {
             if Task.isCancelled { break }
+            if WebText.looksLikeFile(url) {
+                failures.append(LinkFailure(url: url.absoluteString,
+                                            reason: "这是文件链接（.\(url.pathExtension.lowercased())），不是网页；要保存它请用 file_download 下载。"))
+                continue
+            }
             do {
                 let text = try await reader.read(url, limit: 8_000)
                 guard !text.isEmpty else { throw WebPageError.empty }

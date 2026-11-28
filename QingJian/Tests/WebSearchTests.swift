@@ -35,6 +35,10 @@ final class WebSearchTests: XCTestCase {
         XCTAssertTrue(failed.context.contains("连不上这个网站"))
         XCTAssertFalse(failed.context.contains("<untrusted_search_results>"))
         XCTAssertEqual(WebText.removingURLs(from: "帮我看看 https://a.com/x?y=1 讲了什么"), "帮我看看 讲了什么")
+        // 1.48.1: a link to a file is for downloading, not for reading as a page.
+        XCTAssertTrue(WebText.looksLikeFile(URL(string: "https://www.baidu.com/favicon.ico")!))
+        XCTAssertFalse(WebText.looksLikeFile(URL(string: "https://www.runoob.com/python3/python3-tutorial.html")!))
+        XCTAssertTrue(WebText.fileLinksNote([URL(string: "https://a.com/b.pdf")!], canDownload: true).contains("file_download"))
     }
 
     func testToolErrorsAndEmptyResultsCannotPretendSearchWorked() throws {

@@ -43,16 +43,48 @@ extension AppStore {
         let request = TurnRouter.request(context)
         let work = Task { @MainActor [weak self] () -> TurnPlan? in
             guard let self else { return nil }
-            guard let reply = try? await self.runAuxiliary(request, thread: thread, timeout: 15) else { return nil }
+            // 1.48.1: GPT 6.2 Sol through the subscription decides first, with its lightest
+            // thinking; when it cannot (not signed in, over its limit, slow, or it declines),
+            // the usual helper service (DeepSeek Flash) decides instead.
+            if let plan = await self.planWithSubscription(request, context: context) { return plan }
+            guard let reply = try? await self.runAuxiliary(request, thread: thread, timeout: 12) else { return nil }
             return TurnRouter.parse(reply.text, context: context)
         }
         let watchdog = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 15_000_000_000)
+            try? await Task.sleep(nanoseconds: 20_000_000_000)
             work.cancel()
         }
         let plan = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
         watchdog.cancel()
         return plan ?? (context.offersTools ? .fullTools : .plain)
+    }
+
+    /// The decision from the subscription's GPT model, or nil to let the usual helper decide.
+    private func planWithSubscription(_ request: ChatRequest, context: TurnRouter.Context) async -> TurnPlan? {
+        guard (settings.turnRouterModel ?? .gptSol) == .gptSol, subscription.ready,
+              let slug = TurnRouterModel.solSlug(in: subscription.models) else { return nil }
+        let effort = TurnRouterModel.quickEffort(for: subscription.models.first(where: { $0.slug == slug }))
+        let buffer = AuxTextBuffer()
+        let answer = Task { @MainActor [weak self] () -> String? in
+            guard let self else { return nil }
+            do {
+                try await self.streamModel(request, provider: .chatGPT, subscriptionModel: slug, effort: effort,
+                                           requestTimeout: 8, resourceTimeout: 12,
+                                           onRestart: { buffer.value = AuxTextAccumulator() }) { buffer.value.consume($0) }
+                self.recordUsage(buffer.value.usage, model: nil, at: Date(), provider: .chatGPT)
+                return try buffer.value.result()
+            } catch {
+                return nil
+            }
+        }
+        // At most eight seconds, so Flash still has time to decide when GPT is slow.
+        let limit = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            answer.cancel()
+        }
+        let text = await withTaskCancellationHandler { await answer.value } onCancel: { answer.cancel() }
+        limit.cancel()
+        return text.flatMap { TurnRouter.parse($0, context: context) }
     }
 
     /// Looks a question up in the project's material on the device and returns a note with the

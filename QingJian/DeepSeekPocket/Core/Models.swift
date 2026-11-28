@@ -183,6 +183,8 @@ struct AppSettings: Codable, Equatable, Sendable {
     // project material or the full tools, so most answers go out without tools. nil means on.
     var turnRouter: Bool?
     var routesTurns: Bool { turnRouter != false }
+    // 1.48.1: which model makes that decision. nil means GPT 6.2 Sol through the subscription.
+    var turnRouterModel: TurnRouterModel?
     // 1.46: offer to compact a chat that is getting long. nil means on.
     var compactionOffer: Bool?
     var offersCompaction: Bool { compactionOffer != false }

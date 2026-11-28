@@ -56,20 +56,28 @@ enum TurnRouter {
     static let toolWords = [
         "word文档", "word 文档", "docx", "excel", "xlsx", "pdf", "ppt", "表格", "文档", "生成文件", "导出", "做成文件",
         "github", "仓库", "commit", "云盘", "google drive", "代码", "运行代码", "跑一下", "脚本", "编程", "调试",
-        "画图", "生图", "画一张", "网页文件", "html"
+        "画图", "生图", "画一张", "网页文件", "html",
+        // 1.48.1: the file tools (download, the 下载 folder, comics into books).
+        "下载", "保存下来", "存下来", "存到", "存进", "打包", "压缩包", "zip", "解压", "改名", "重命名",
+        "删掉", "删除", "文件夹", "epub", "电子书", "做成书", "漫画", "列出"
     ]
     /// Words that make even a short line a question worth routing.
     static let seekingWords = ["?", "？", "查", "搜", "天气", "新闻", "最新", "今天", "价格", "多少", "什么", "怎么", "吗", "呢", "几", "谁", "哪"]
     /// Words that clearly ask to look back.
     static let recallWords = ["上次", "之前", "以前", "上回", "那次", "还记得", "接着", "继续上", "刚才那个对话"]
 
+    /// Told to an answer that goes out without tools, so it does not claim it has none at all.
+    static let plainTurnNote = "【本轮说明】为了省钱，这一轮回答没有带工具（下载文件、整理文件、联网读取、生成文档等）。如果用户这句话其实需要这些，不要说你没有这些能力，也不要凭记忆推断能力；直接说这一轮没带上工具，请用户把要做的事说具体一点（比如「下载这个链接」「列出下载文件夹」）再发一次。"
+
     /// Decides without a model when the answer is obvious; nil means "ask the router".
     static func localPlan(_ text: String, context: Context) -> TurnPlan? {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = clean.lowercased()
         if context.offersTools, toolWords.contains(where: { lower.contains($0) }) { return .fullTools }
+        // A link: Sermo reads it before the answer anyway (1.48), so what helps is the tools, to
+        // read further, search or download it. Only without tools is it sent off as a search.
         if (context.webAllowed || context.offersTools), !WebText.extractURLs(from: clean).isEmpty {
-            return context.webAllowed ? TurnPlan(web: true, webQuery: clean) : .fullTools
+            return context.offersTools ? .fullTools : TurnPlan(web: true, webQuery: clean)
         }
         if context.hasChats, recallWords.contains(where: { clean.contains($0) }) {
             return nil // worth a model call: it picks the keywords to search for
@@ -135,6 +143,34 @@ enum TurnRouter {
         if context.hasChats { plan.chatsQuery = string("chats_query") }
         if let name = string("skill"), context.skills.contains(where: { $0.name == name }) { plan.skill = name }
         return plan
+    }
+}
+
+/// 1.48.1: which model decides what a message needs. GPT through the ChatGPT subscription by
+/// default (it costs no DeepSeek balance and judges better); DeepSeek Flash when chosen, or
+/// whenever the subscription cannot answer in time.
+enum TurnRouterModel: String, Codable, CaseIterable, Identifiable, Sendable {
+    case gptSol, flash
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .gptSol: return "GPT 6.2 Sol（订阅）"
+        case .flash: return "DeepSeek Flash"
+        }
+    }
+
+    /// The subscription model to ask, from those the subscription offers: 6.2 Sol, else the
+    /// newest Sol, else nil (then Flash decides).
+    static func solSlug(in models: [SubscriptionModel]) -> String? {
+        func text(_ model: SubscriptionModel) -> String { (model.slug + " " + model.displayName).lowercased() }
+        if let exact = models.first(where: { text($0).contains("6.2") && text($0).contains("sol") }) { return exact.slug }
+        return models.last(where: { text($0).contains("sol") })?.slug
+    }
+
+    /// The lightest thinking the model allows, so the decision comes quickly.
+    static func quickEffort(for model: SubscriptionModel?) -> SubscriptionEffort {
+        let offered = model?.availableEfforts ?? []
+        return [SubscriptionEffort.none, .minimal, .low].first(where: { offered.contains($0) }) ?? .low
     }
 }
 

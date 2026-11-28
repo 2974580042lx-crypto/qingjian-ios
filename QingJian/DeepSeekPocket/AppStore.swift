@@ -1983,7 +1983,11 @@ final class AppStore: ObservableObject {
         let directURLsPresent = !WebText.extractURLs(from: searchQuery).isEmpty
         // 1.48 发链接先读: up to two links from what you wrote (not from an attached document),
         // read before the answer whenever this chat may go online, whatever the model can do.
-        let pastedLinks = Array(WebText.extractURLs(from: PendingDocumentCodec.extractEditableUserText(searchQuery)).prefix(2))
+        let linksInMessage = WebText.extractURLs(from: PendingDocumentCodec.extractEditableUserText(searchQuery))
+        // Links to files (a picture, a PDF, a zip) are not pages to read: the model is told it can
+        // download them instead (1.48.1).
+        let pastedLinks = Array(linksInMessage.filter { !WebText.looksLikeFile($0) }.prefix(2))
+        let fileLinks = Array(linksInMessage.filter { WebText.looksLikeFile($0) }.prefix(5))
         let useNativeOpenAIWebSearch = permPolicy != .chatOnly && (provider == .chatGPT && webChannel == .nativeChatGPT)
         let armImageGen = permPolicy != .chatOnly && (provider == .chatGPT && imageGenerationEnabled)
         if armImageGen { imageGenerationEnabled = false }
@@ -2030,8 +2034,8 @@ final class AppStore: ObservableObject {
         let useDrive = canRunTools && (chatProject?.driveTools ?? sessionPrefs.driveEnabled ?? drive.connected)
         let useGitHub = canRunTools && (chatProject?.githubTools ?? sessionPrefs.githubEnabled ?? github.connected)
         let useWeb = canRunTools && (chatProject?.webTools ?? sessionPrefs.webEnabled ?? true)
-        let readsPastedLinks = !pastedLinks.isEmpty && !pureRP && permPolicy != .chatOnly
-            && (chatProject?.webTools ?? sessionPrefs.webEnabled ?? true)
+        let mayGoOnline = !pureRP && permPolicy != .chatOnly && (chatProject?.webTools ?? sessionPrefs.webEnabled ?? true)
+        let readsPastedLinks = !pastedLinks.isEmpty && mayGoOnline
         let chatGPTBuiltInWebSearch = useNativeOpenAIWebSearch && (webSearchEnabled || researchModeOn || useWeb)
         // The study context depends on the latest question, so it travels with that question
         // instead of changing the system prompt (and breaking the context cache) every turn.
@@ -2167,7 +2171,8 @@ final class AppStore: ObservableObject {
         let explicitSkill = ProjectSkills.explicit(in: latestText, skills: projectSkills)
         if let explicitSkill { built = built.prefixingLastUserMessage(ProjectSkills.note(explicitSkill)) }
         var routingDraft: TurnRouting?
-        if settings.routesTurns, !hasStudyTools, !researchModeOn, !armImageGen {
+        // Pure role-play never asks the router (1.48.1): it has no tools to decide about.
+        if settings.routesTurns, !pureRP, !hasStudyTools, !researchModeOn, !armImageGen {
             let canGoPlain = provider == .deepSeek && canRunTools && requestedDeliverable == nil
             let looseDocs = chatProject.map { projectLibrary.hasDatabase(for: $0.id) || $0.documents.contains { !$0.isIncluded } } ?? false
             let hasDocs = looseDocs && (canGoPlain || !canRunTools)
@@ -2184,7 +2189,9 @@ final class AppStore: ObservableObject {
                     if let timeText { request = request.prefixingLastUserMessage(timeText) }
                     if let memoryNote { request = request.prefixingLastUserMessage(memoryNote) }
                     if let explicitSkill { request = request.prefixingLastUserMessage(ProjectSkills.note(explicitSkill)) }
-                    plain = request
+                    // 1.48.1: said plainly, so the model does not conclude (or remember) that it
+                    // has no tools at all.
+                    plain = request.prefixingLastUserMessage(TurnRouter.plainTurnNote)
                 }
                 let recent = history.filter { !$0.content.isEmpty && ($0.role == .user || $0.state == .complete) }
                     .dropLast().suffix(4)
@@ -2319,7 +2326,10 @@ final class AppStore: ObservableObject {
                     }
                     outgoing = outgoing.addingWebContext(reading.context)
                     // The page is what the question is about: no keyword search for the address as well.
-                    if routedWebQuery == searchQuery { routedWebQuery = nil }
+                    if let query = routedWebQuery, !WebText.extractURLs(from: query).isEmpty { routedWebQuery = nil }
+                }
+                if mayGoOnline && !fileLinks.isEmpty {
+                    outgoing = outgoing.addingWebContext(WebText.fileLinksNote(fileLinks, canDownload: runsTools))
                 }
                 if searchRequested || routedWebQuery != nil {
                     try await self.waitIfAgentPaused()

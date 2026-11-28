@@ -306,10 +306,16 @@ struct SettingsView: View {
                         }
                         Toggle("先判断再取用", isOn: Binding(get: { draftSettings.routesTurns },
                             set: { draftSettings.turnRouter = $0 })).tint(Ink.seal)
+                        if draftSettings.routesTurns {
+                            Picker("判断用的模型", selection: Binding(get: { draftSettings.turnRouterModel ?? .gptSol },
+                                                                  set: { draftSettings.turnRouterModel = $0 })) {
+                                ForEach(TurnRouterModel.allCases) { Text($0.title).tag($0) }
+                            }
+                        }
                         Toggle("长对话提醒浓缩", isOn: Binding(get: { draftSettings.offersCompaction },
                             set: { draftSettings.compactionOffer = $0 })).tint(Ink.seal)
                     } header: { Text("省钱") } footer: {
-                        Text("\((draftSettings.auxiliaryProviderPolicy ?? .deepSeek).detail)\n「先判断再取用」：DeepSeek 回答前，先用辅助调用判断这句话要不要联网、查项目资料或翻以前的对话，取到的内容直接附上，回答本身不带工具，上下文缓存更容易命中。要生成文件、跑代码、动 GitHub 时照常用工具。")
+                        Text("\((draftSettings.auxiliaryProviderPolicy ?? .deepSeek).detail)\n「先判断再取用」：DeepSeek 回答前，先判断这句话要不要联网、查项目资料或翻以前的对话，取到的内容直接附上，回答本身不带工具，上下文缓存更容易命中。要生成文件、下载、整理文件、跑代码、动 GitHub，或消息里带链接时照常用工具；纯角色扮演不做判断。判断默认用 GPT 6.2 Sol（走订阅额度，最多等 8 秒），订阅用不了时自动改用 DeepSeek Flash。")
                     }
                     Section {
                         Toggle("猜你回复", isOn: Binding(get: { draftSettings.shouldSuggestReplies },

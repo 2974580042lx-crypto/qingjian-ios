@@ -24,12 +24,33 @@ final class TurnRouterTests: XCTestCase {
         XCTAssertEqual(TurnRouter.localPlan("把这段 Python 代码跑一下", context: context("")), .fullTools)
     }
 
-    func testLinksAreReadWhenTheWebIsAllowed() {
+    func testLinksBringTheToolsAndAreSearchedOnlyWithoutThem() {
+        // 1.48.1: a link is read before the answer anyway; the tools let the model go further
+        // (read more, download). Before, a link meant "search only" and the tools were dropped.
         let text = "看看这个 https://example.com/a"
-        let plan = TurnRouter.localPlan(text, context: context(text))
+        XCTAssertEqual(TurnRouter.localPlan(text, context: context(text)), .fullTools)
+        XCTAssertEqual(TurnRouter.localPlan(text, context: context(text, web: false)), .fullTools)
+        var noTools = context(text)
+        noTools.offersTools = false
+        let plan = TurnRouter.localPlan(text, context: noTools)
         XCTAssertEqual(plan?.web, true)
         XCTAssertEqual(plan?.tools, false)
-        XCTAssertEqual(TurnRouter.localPlan(text, context: context(text, web: false)), .fullTools)
+    }
+
+    func testFileWorkKeepsTheFullTools() {
+        for line in ["把这个文件下载下来 https://www.baidu.com/favicon.ico", "把这几张图打包成 zip", "列出我的下载文件夹", "把它改名为封面"] {
+            XCTAssertEqual(TurnRouter.localPlan(line, context: context(line)), .fullTools, line)
+        }
+    }
+
+    func testTheRouterModelPicksSixPointTwoSol() {
+        let models = [SubscriptionModel(slug: "gpt-5.6-sol", displayName: "GPT 5.6 Sol"),
+                      SubscriptionModel(slug: "gpt-6.2-sol", displayName: "GPT 6.2 Sol", supportedReasoningLevels: [.minimal, .low, .high]),
+                      SubscriptionModel(slug: "gpt-6.2", displayName: "GPT 6.2")]
+        XCTAssertEqual(TurnRouterModel.solSlug(in: models), "gpt-6.2-sol")
+        XCTAssertEqual(TurnRouterModel.solSlug(in: [models[0]]), "gpt-5.6-sol")
+        XCTAssertNil(TurnRouterModel.solSlug(in: [models[2]]))
+        XCTAssertEqual(TurnRouterModel.quickEffort(for: models[1]), .minimal)
     }
 
     func testNamedRoutineAndProjectLookupSurviveFastPath() {

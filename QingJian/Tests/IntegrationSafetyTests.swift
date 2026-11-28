@@ -139,9 +139,27 @@ final class PublicWebAddressTests: XCTestCase {
     func testPublicLookingDomainWithAnyPrivateDNSAnswerIsRejected() async {
         for answers in [["127.0.0.1"], ["8.8.8.8", "192.168.1.2"], ["fd00::1"], ["::ffff:10.0.0.1"], []] {
             do {
-                try await PublicWebAddress.validate(URL(string: "https://public-looking.example/page")!, resolver: { _ in answers })
+                try await PublicWebAddress.validate(URL(string: "https://public-looking.example/page")!, resolver: { _ in answers }, tunnel: false)
                 XCTFail("Accepted DNS answers: \(answers)")
             } catch {}
+        }
+    }
+
+    func testProxyStandInsPassOnlyThroughATunnel() async throws {
+        let page = URL(string: "https://www.baidu.com/favicon.ico")!
+        // A proxy app in fake-ip mode answers with unique-local IPv6 and 198.18.x.
+        try await PublicWebAddress.validate(page, resolver: { _ in ["198.18.0.7", "fdfe:dcba:9876::7"] }, tunnel: true)
+        for (answers, tunnel) in [(["fdfe:dcba:9876::7"], false), (["192.168.1.2"], true), (["10.0.0.3"], true)] {
+            do {
+                try await PublicWebAddress.validate(page, resolver: { _ in answers }, tunnel: tunnel)
+                XCTFail("Accepted \(answers) with tunnel \(tunnel)")
+            } catch {}
+        }
+        do {
+            try await PublicWebAddress.validate(page, resolver: { _ in ["0.0.0.0"] }, tunnel: false)
+            XCTFail("Accepted a poisoned answer")
+        } catch let error as WebPageError {
+            XCTAssertEqual(error.localizedDescription, WebPageError.poisoned.localizedDescription)
         }
     }
 

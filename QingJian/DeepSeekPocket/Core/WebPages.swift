@@ -120,6 +120,26 @@ enum WebText {
         return urls
     }
 
+    /// Extensions of links that are files rather than pages (1.48.1).
+    static let fileExtensions: Set<String> = [
+        "ico", "png", "jpg", "jpeg", "gif", "webp", "heic", "bmp", "svg", "pdf", "zip", "rar", "7z", "gz", "tar",
+        "epub", "mobi", "mp4", "mov", "m4v", "mkv", "mp3", "m4a", "wav", "flac", "apk", "ipa", "dmg", "exe",
+        "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "json"
+    ]
+
+    /// A link whose address names a file (a picture, a PDF, an archive…) rather than a page.
+    static func looksLikeFile(_ url: URL) -> Bool {
+        fileExtensions.contains(url.pathExtension.lowercased())
+    }
+
+    /// What the model is told about file links in the message.
+    static func fileLinksNote(_ urls: [URL], canDownload: Bool) -> String {
+        let list = urls.map { "- \($0.absoluteString)" }.joined(separator: "\n")
+        return canDownload
+            ? "用户消息里的这些链接是文件（不是网页），没有当网页读取；要保存、处理它们，请用 file_download 下载：\n\(list)"
+            : "用户消息里的这些链接是文件（不是网页），这一轮没有带下载工具；如果用户要下载，请说明这一轮没带上工具，请用户直接说「下载这个链接」再发一次：\n\(list)"
+    }
+
     /// The text with its web addresses taken out (what was asked around a link).
     static func removingURLs(from text: String) -> String {
         guard let regex = try? NSRegularExpression(pattern: #"https?://[^\s<>\"'`，。、；：？！）》】”’]+"#, options: [.caseInsensitive]) else {
@@ -169,6 +189,8 @@ enum WebText {
 
 enum WebPageError: LocalizedError {
     case notAllowed, http(Int), notText, empty, unreachable, insecure
+    // 1.48.1: why an address was refused, instead of one vague 「不能读取」.
+    case unresolvable, poisoned, proxyAddress, localAddress
     var errorDescription: String? {
         switch self {
         case .notAllowed: return "这个地址不能读取（只读公开的 http/https 网页）。"
@@ -177,6 +199,10 @@ enum WebPageError: LocalizedError {
         case .empty: return "网页没有可读的正文，可能需要浏览器运行脚本才能显示（漫画、视频这类页面基本只有图片）。"
         case .unreachable: return "连不上这个网站：可能要开代理（VPN）才能打开，或者网站暂时打不开。"
         case .insecure: return "这是不加密的 http 链接，iPhone 不让 App 直接打开；换成 https 开头的链接试试。"
+        case .unresolvable: return "查不到这个网站的地址：网址可能写错了，或者手机现在没连上网。"
+        case .poisoned: return "这个网站在你当前的网络下被解析到了无效地址（国内常见的域名污染），开代理后再试。"
+        case .proxyAddress: return "开着代理时，这个网站被解析成了 Sermo 认不出的代理地址，为安全没有连接；可以暂时关掉代理，或把代理改成规则模式再试。"
+        case .localAddress: return "这个网址指向本机或局域网里的设备，为安全不会去连。"
         }
     }
 
