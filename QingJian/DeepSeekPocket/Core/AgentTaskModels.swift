@@ -46,7 +46,9 @@ struct AgentTimelineStep: Codable, Equatable, Identifiable, Sendable {
         if status == .failed || status == .needsSignIn { return .warning }
         switch kind {
         case "web":
-            return title.contains("读取网页") ? .doc : .search
+            return title.contains("读取网页") || title.contains("链接") ? .doc : .search
+        case "files":
+            return .task
         case "book":
             return .search
         case "drive", "github":

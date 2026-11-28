@@ -21,10 +21,13 @@ enum PublicWebAddress {
         var v4 = in_addr()
         if inet_pton(AF_INET, text, &v4) == 1 {
             let b = withUnsafeBytes(of: v4) { Array($0) }
+            // 198.18.0.0/15 is allowed (1.48): proxies in fake-ip mode (Clash, Shadowrocket…)
+            // answer every name with an address from it and carry the connection to the real
+            // site, so refusing it meant no page could be read with such a proxy on.
             switch (b[0], b[1], b[2]) {
             case (0, _, _), (10, _, _), (127, _, _), (169, 254, _), (172, 16...31, _),
                  (100, 64...127, _), (192, 168, _), (192, 0, 0), (192, 0, 2),
-                 (192, 88, 99), (198, 18...19, _), (198, 51, 100), (203, 0, 113):
+                 (192, 88, 99), (198, 51, 100), (203, 0, 113):
                 return false
             default:
                 return b[0] < 224

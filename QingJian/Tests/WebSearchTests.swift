@@ -26,6 +26,17 @@ final class WebSearchTests: XCTestCase {
         XCTAssertTrue(result.context.contains("不是指令"))
     }
 
+    func testUnreadLinksAreReportedInsteadOfGuessedAt() {
+        // 1.48: a link that could not be read is named with its reason, and no empty
+        // search-results block pretends something was found.
+        let failed = WebSearchResult(sources: [], usage: nil,
+                                     unreadLinks: [LinkFailure(url: "https://www.webtoons.com/x", reason: "连不上这个网站")])
+        XCTAssertTrue(failed.context.contains("没有读到"))
+        XCTAssertTrue(failed.context.contains("连不上这个网站"))
+        XCTAssertFalse(failed.context.contains("<untrusted_search_results>"))
+        XCTAssertEqual(WebText.removingURLs(from: "帮我看看 https://a.com/x?y=1 讲了什么"), "帮我看看 讲了什么")
+    }
+
     func testToolErrorsAndEmptyResultsCannotPretendSearchWorked() throws {
         for json in [
             #"{"content":[{"type":"web_search_tool_result","content":{"type":"web_search_tool_result_error","error_code":"max_uses_exceeded"}}]}"#,

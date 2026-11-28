@@ -179,6 +179,8 @@ struct ProjectToolAccess {
             if project != nil { specs += ProjectLibraryTools.specs }
             specs += DocumentStudioTools.specs
             specs += SandboxTools.specs
+            specs += FileTools.workspaceSpecs
+            if project?.webTools ?? webDefault { specs += FileTools.downloadSpecs }
         }
         names = Set(specs.map(\.name))
     }

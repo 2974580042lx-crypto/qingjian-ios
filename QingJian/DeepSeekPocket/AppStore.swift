@@ -68,6 +68,8 @@ final class AppStore: ObservableObject {
     let sessionAgentPrefs = SessionAgentPreferencesStore()
     let projectLibrary = ProjectLibraryStore()
     let deliverables = ProjectDeliverableStore()
+    /// 1.48: files downloaded or made by the file tools, shown as cards under their answers.
+    let savedFileLedger = SavedFileLedger()
     let sandboxVerifier = SandboxedJSAndWebVerifier()
     private let visionCache = VisionDescriptionCache()
     @Published private(set) var agentRunRevision = 0
@@ -553,6 +555,11 @@ final class AppStore: ObservableObject {
     func deliverables(forMessage messageID: UUID) -> [ProjectDeliverable] {
         _ = workspaceRevision
         return deliverables.deliverables(forMessage: messageID)
+    }
+
+    func savedFiles(forMessage messageID: UUID) -> [SavedFile] {
+        _ = workspaceRevision
+        return savedFileLedger.files(forMessage: messageID)
     }
 
     func workspaceDeliverables(projectID: UUID?, threadID: UUID?) -> [ProjectDeliverable] {
@@ -1974,6 +1981,9 @@ final class AppStore: ObservableObject {
         let webChannel = WebSearchRouting.channel(for: provider)
         let searchQuery = threads[ti].messages.last(where: { $0.role == .user })?.content ?? ""
         let directURLsPresent = !WebText.extractURLs(from: searchQuery).isEmpty
+        // 1.48 发链接先读: up to two links from what you wrote (not from an attached document),
+        // read before the answer whenever this chat may go online, whatever the model can do.
+        let pastedLinks = Array(WebText.extractURLs(from: PendingDocumentCodec.extractEditableUserText(searchQuery)).prefix(2))
         let useNativeOpenAIWebSearch = permPolicy != .chatOnly && (provider == .chatGPT && webChannel == .nativeChatGPT)
         let armImageGen = permPolicy != .chatOnly && (provider == .chatGPT && imageGenerationEnabled)
         if armImageGen { imageGenerationEnabled = false }
@@ -2020,6 +2030,8 @@ final class AppStore: ObservableObject {
         let useDrive = canRunTools && (chatProject?.driveTools ?? sessionPrefs.driveEnabled ?? drive.connected)
         let useGitHub = canRunTools && (chatProject?.githubTools ?? sessionPrefs.githubEnabled ?? github.connected)
         let useWeb = canRunTools && (chatProject?.webTools ?? sessionPrefs.webEnabled ?? true)
+        let readsPastedLinks = !pastedLinks.isEmpty && !pureRP && permPolicy != .chatOnly
+            && (chatProject?.webTools ?? sessionPrefs.webEnabled ?? true)
         let chatGPTBuiltInWebSearch = useNativeOpenAIWebSearch && (webSearchEnabled || researchModeOn || useWeb)
         // The study context depends on the latest question, so it travels with that question
         // instead of changing the system prompt (and breaking the context cache) every turn.
@@ -2059,6 +2071,10 @@ final class AppStore: ObservableObject {
             notes.append(DocumentStudioTools.systemNote)
             specs += SandboxTools.specs
             notes.append(SandboxTools.systemNote)
+            // 1.48: downloads (when this chat may go online) and the 下载 folder.
+            specs += FileTools.workspaceSpecs
+            if useWeb { specs += FileTools.downloadSpecs }
+            notes.append(FileTools.systemNote)
         } else if let requestedDeliverable {
             let reason: DeliverableToolsUnavailableReason
             if pureRP {
@@ -2271,6 +2287,40 @@ final class AppStore: ObservableObject {
                         try Task.checkCancellation()
                     }
                 }
+                // 1.48 发链接先读: the links in your message are read before the answer starts, so
+                // it works from the page itself, or says why the page could not be read, instead
+                // of searching for the address. A search you switched on reads them itself.
+                if readsPastedLinks && !searchRequested {
+                    try await self.waitIfAgentPaused()
+                    let linkID = "link-read-\(answerID.uuidString.prefix(6))"
+                    let hosts = pastedLinks.compactMap(\.host).joined(separator: "、")
+                    self.searchingThreadID = threadID
+                    self.record(ToolActivity(id: linkID, title: "正在读取你发的链接：\(hosts)", status: .running,
+                                             detail: nil, kind: "web"), threadID: threadID, answerID: answerID)
+                    let reading = await WebSearchClient().readLinks(pastedLinks, key: key, githubToken: ghToken)
+                    self.searchingThreadID = nil
+                    try Task.checkCancellation()
+                    let readCount = reading.sources.count
+                    let title: String
+                    if readCount == pastedLinks.count {
+                        title = "已读取你发的链接：\(hosts)"
+                    } else if readCount == 0 {
+                        title = "没读到你发的链接"
+                    } else {
+                        title = "读到 \(readCount) 个链接，\(pastedLinks.count - readCount) 个没读到"
+                    }
+                    self.record(ToolActivity(id: linkID, title: title, status: readCount == 0 ? .failed : .done,
+                                             detail: reading.searchLog.isEmpty ? nil : reading.searchLog, kind: "web"),
+                                threadID: threadID, answerID: answerID)
+                    if readCount > 0,
+                       let ti = self.threads.firstIndex(where: { $0.id == threadID }),
+                       let mi = self.threads[ti].messages.firstIndex(where: { $0.id == answerID }) {
+                        self.threads[ti].messages[mi].webSources = reading.sources
+                    }
+                    outgoing = outgoing.addingWebContext(reading.context)
+                    // The page is what the question is about: no keyword search for the address as well.
+                    if routedWebQuery == searchQuery { routedWebQuery = nil }
+                }
                 if searchRequested || routedWebQuery != nil {
                     try await self.waitIfAgentPaused()
                     self.searchingThreadID = threadID
@@ -2309,15 +2359,19 @@ final class AppStore: ObservableObject {
                     if let result = found {
                         if let ti = self.threads.firstIndex(where: { $0.id == threadID }),
                            let mi = self.threads[ti].messages.firstIndex(where: { $0.id == answerID }) {
-                            self.threads[ti].messages[mi].webSources = result.sources
+                            let earlier = self.threads[ti].messages[mi].webSources ?? []
+                            self.threads[ti].messages[mi].webSources = earlier
+                                + result.sources.filter { source in !earlier.contains { $0.url == source.url } }
                             self.threads[ti].messages[mi].searchUsage = result.usage
                         }
+                        let onlyUnreadLinks = result.sources.isEmpty && !result.unreadLinks.isEmpty
                         self.record(ToolActivity(
                             id: deepSearchID,
-                            title: webChannel == .nativeChatGPT
+                            title: onlyUnreadLinks ? "没读到你发的链接"
+                                : webChannel == .nativeChatGPT
                                 ? "ChatGPT 联网检索 · \(result.sources.count) 篇来源"
                                 : "深度联网探索 · 已核对 \(result.sources.count) 篇网页",
-                            status: .done,
+                            status: onlyUnreadLinks ? .failed : .done,
                             detail: result.searchLog.isEmpty ? nil : result.searchLog,
                             kind: "web"
                         ), threadID: threadID, answerID: answerID)
@@ -2613,7 +2667,16 @@ final class AppStore: ObservableObject {
             try Task.checkCancellation()
             try await waitIfAgentPaused()
             try requireToolAccess(call, threadID: threadID)
-            let result = try await tool.perform()
+            let result: String
+            if let files = tool.files {
+                let outcome = try await runFileTool(files, keepsAwake: tool.keepsAwake, step: activity,
+                                                    threadID: threadID, answerID: answerID)
+                activity.title = outcome.title
+                activity.detail = outcome.detail
+                result = outcome.output
+            } else {
+                result = try await tool.perform()
+            }
             activity.status = .done
             if tool.kind == "manual", let thread = threads.first(where: { $0.id == threadID }) {
                 let flags = manualToolScope(for: thread)
@@ -2667,6 +2730,11 @@ final class AppStore: ObservableObject {
         // Present for writes: looks up what the confirmation sheet should say.
         let confirm: (() async throws -> (title: String, detail: String))?
         let perform: () async throws -> String
+        // 1.48 file tools: run in place of `perform`, reporting how far they have got (shown as
+        // the step's title) and returning the files they made, renamed or deleted.
+        var files: ((@escaping @Sendable (String) async -> Void) async throws -> FileToolResult)? = nil
+        // Long jobs keep the screen on, so the phone does not lock and pause them.
+        var keepsAwake = false
     }
 
     private func manualToolScope(for thread: ChatThread) -> (studySubject: StudySubject?, usesDrive: Bool, usesGitHub: Bool, usesWeb: Bool) {
@@ -2768,6 +2836,18 @@ final class AppStore: ObservableObject {
                 return report.formattedForModel()
             })
         }
+        if FileTools.names.contains(call.name) {
+            let action = try FileAction(call)
+            var confirm: (() async throws -> (title: String, detail: String))?
+            if let text = action.confirmation { confirm = { text } }
+            return PreparedTool(title: action.activityTitle, kind: "files", confirm: confirm,
+                                perform: { throw ToolError.disabledTool(call.name) },
+                                files: { report in
+                                    let root = try SermoFiles.root()
+                                    return try await FileToolRunner(root: root, report: report).run(action)
+                                },
+                                keepsAwake: action.isLong)
+        }
         if call.name.hasPrefix("web_") {
             let action = try WebAction(call)
             let key = apiKey
@@ -2820,6 +2900,44 @@ final class AppStore: ObservableObject {
                                 return action.confirmation(targetName: name)
                             } : nil,
                             perform: { try await drive.perform(action) })
+    }
+
+    /// Runs a file tool: its progress becomes the step's title while it works, the screen stays
+    /// on for long jobs, and the files it made, renamed or deleted are noted for their cards.
+    private func runFileTool(_ files: (@escaping @Sendable (String) async -> Void) async throws -> FileToolResult,
+                             keepsAwake: Bool, step: ToolActivity, threadID: UUID, answerID: UUID) async throws -> FileToolResult {
+        let gate = ToolProgressGate()
+        let screenWasKeptOn = UIApplication.shared.isIdleTimerDisabled
+        if keepsAwake { UIApplication.shared.isIdleTimerDisabled = true }
+        defer {
+            gate.open = false
+            if keepsAwake { UIApplication.shared.isIdleTimerDisabled = screenWasKeptOn }
+        }
+        let outcome = try await files { [weak self] progress in
+            await MainActor.run {
+                guard gate.open, let store = self else { return }
+                var running = step
+                running.title = progress
+                store.record(running, threadID: threadID, answerID: answerID)
+            }
+        }
+        gate.open = false
+        keepFileChanges(outcome, threadID: threadID, answerID: answerID)
+        return outcome
+    }
+
+    private func keepFileChanges(_ outcome: FileToolResult, threadID: UUID, answerID: UUID) {
+        guard let root = try? SermoFiles.root() else { return }
+        for move in outcome.moves { savedFileLedger.moved(from: move.from, to: move.to) }
+        for path in outcome.removed { savedFileLedger.removed(path) }
+        savedFileLedger.add(outcome.saved.map { url in
+            SavedFile(id: UUID(), threadID: threadID, messageID: answerID,
+                      relativePath: SermoFiles.relativePath(of: url, in: root),
+                      byteCount: SermoFiles.size(of: url), createdAt: Date())
+        })
+        if !outcome.saved.isEmpty || !outcome.moves.isEmpty || !outcome.removed.isEmpty {
+            workspaceRevision += 1
+        }
     }
 
     private func requireToolAccess(_ call: ToolCall, threadID: UUID) throws {
@@ -3961,6 +4079,12 @@ private final class ToolRoundBuffer {
         subscriptionItems += event.subscriptionItems
         if let value = event.usage { usage = value }
     }
+}
+
+/// Closed once a file tool has finished, so a late progress line cannot overwrite its result.
+@MainActor
+private final class ToolProgressGate {
+    var open = true
 }
 
 struct ToolApproval: Identifiable, Equatable {

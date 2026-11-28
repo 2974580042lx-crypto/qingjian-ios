@@ -402,6 +402,7 @@ struct ChatScreen: View {
     @State private var agentTimelineTarget: AgentTimelineTarget?
     @State private var showWorkspaceSheet = false
     @State private var selectedDeliverable: ProjectDeliverable?
+    @State private var selectedSavedFile: SavedFile?
     @State private var showVoiceDictationSheet = false
     private var loadingPhotos: Bool { photoLoadThreadID == store.activeThreadID && photoLoadThreadID != nil }
     private var attachmentBusy: Bool { choosingFiles || choosingPhotos || fileImportThreadID != nil || photoLoadThreadID != nil }
@@ -1037,6 +1038,9 @@ struct ChatScreen: View {
         .sheet(item: $agentTimelineTarget) { target in
             AgentWorkingTimelineSheet(target: target).environmentObject(store)
         }
+        .sheet(item: $selectedSavedFile) { file in
+            SavedFileSheet(file: file)
+        }
         .sheet(item: $selectedDeliverable) { item in
             DeliverableDetailSheet(deliverable: item) { target in
                 selectedDeliverable = nil
@@ -1287,6 +1291,11 @@ struct ChatScreen: View {
                     openDeliverable: { item in
                         focusComposer(false)
                         selectedDeliverable = item
+                    },
+                    savedFiles: message.role == .assistant ? store.savedFiles(forMessage: message.id) : [],
+                    openSavedFile: { file in
+                        focusComposer(false)
+                        selectedSavedFile = file
                     })
             .equatable()
     }
@@ -2730,6 +2739,8 @@ struct MessageView: View, Equatable {
     var openAgentTimeline: () -> Void = {}
     var deliverables: [ProjectDeliverable] = []
     var openDeliverable: (ProjectDeliverable) -> Void = { _ in }
+    var savedFiles: [SavedFile] = []
+    var openSavedFile: (SavedFile) -> Void = { _ in }
     @State private var selecting = false
     @State private var showSourcesSheet = false
     @State private var showDocumentArtifact = false
@@ -2741,6 +2752,7 @@ struct MessageView: View, Equatable {
             && lhs.generatedImages == rhs.generatedImages
             && lhs.agentRecord == rhs.agentRecord
             && lhs.deliverables == rhs.deliverables
+            && lhs.savedFiles == rhs.savedFiles
     }
 
     private var documentArtifactTitle: String {
@@ -3011,6 +3023,10 @@ struct MessageView: View, Equatable {
         }
         if !deliverables.isEmpty {
             DeliverableFileRowList(deliverables: deliverables, open: openDeliverable)
+                .transition(.rise)
+        }
+        if !savedFiles.isEmpty {
+            SavedFileRowList(files: savedFiles, open: openSavedFile)
                 .transition(.rise)
         }
         if !message.content.isEmpty {
