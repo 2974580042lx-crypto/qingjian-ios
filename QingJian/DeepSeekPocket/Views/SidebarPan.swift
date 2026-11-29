@@ -270,7 +270,7 @@ struct SidebarDrawerContainer<Sidebar: View, Main: View>: UIViewControllerRepres
             backContainerView.transform = CGAffineTransform(translationX: -width * 0.16 * (1 - p), y: 0)
                 .scaledBy(x: sidebarScale, y: sidebarScale)
             backContainerView.alpha = revealed ? min(1, max(0.01, p * 2.5)) : 0
-            frontShadowView.layer.shadowOpacity = revealed ? Float(0.10 * min(1, p * 3)) : 0
+            frontShadowView.layer.shadowOpacity = revealed ? SurfaceStyle.drawerOpacity * Float(min(1, p * 3)) : 0
             let dark = traitCollection.userInterfaceStyle == .dark || overrideUserInterfaceStyle == .dark
             frontDimView.alpha = revealed ? p * (dark ? Motion.Drawer.dimDark : Motion.Drawer.dimLight) : 0
 

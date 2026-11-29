@@ -93,7 +93,7 @@ struct StudyMemoryView: View {
                         Text(wordCount == 0 ? "导入一次后，在聊天里说“开始背词”即可。" : "已导入 \(wordCount) 个词，每次在聊天中作答判分都会实时记录在这里。")
                             .font(TypeScale.caption).foregroundStyle(Ink.ink3)
                         if let summary = wordSummary, summary.totalWords > 0 {
-                            HStack(spacing: 12) {
+                            HStack(spacing: Space.m) {
                                 Text("已背 \(summary.learnedWords) 词")
                                     .font(TypeScale.caption.weight(.semibold)).foregroundStyle(Ink.seal)
                                 Text("今日已练 \(summary.todayWords) 词")
@@ -115,7 +115,7 @@ struct StudyMemoryView: View {
                                                 Text("\(item.word.word) · \(ratingLabel(item.lastRating))")
                                                     .font(.system(size: 12, weight: .medium, design: .monospaced))
                                                     .foregroundStyle(Ink.ink2)
-                                                    .padding(.horizontal, 8).padding(.vertical, 3)
+                                                    .padding(.horizontal, Space.s).padding(.vertical, 3)
                                                     .background(Ink.raised, in: Capsule())
                                             }
                                         }
@@ -125,7 +125,7 @@ struct StudyMemoryView: View {
                             if !summary.recentWords.isEmpty {
                                 DisclosureGroup("最近背过的单词（共 \(summary.learnedWords) 词）") {
                                     ForEach(summary.recentWords, id: \.word.id) { item in
-                                        VStack(alignment: .leading, spacing: 4) {
+                                        VStack(alignment: .leading, spacing: Space.xs) {
                                             HStack {
                                                 Text(item.word.word).font(TypeScale.ui(15.5, weight: .semibold)).foregroundStyle(Ink.ink)
                                                 if let phonetic = item.word.phonetic, !phonetic.isEmpty {
@@ -182,7 +182,7 @@ struct StudyMemoryView: View {
                         let matches = records.filter { $0.category == category }
                         if matches.isEmpty { Text(loadError == nil ? "尚无记录" : "暂时无法读取").foregroundStyle(Ink.ink3) }
                         ForEach(matches) { record in
-                            VStack(alignment: .leading, spacing: 8) {
+                            VStack(alignment: .leading, spacing: Space.s) {
                                 Text(record.text).textSelection(.enabled)
                                 Text("\(sourceName(record.source.kind)) · \(record.updatedAt.formatted(date: .abbreviated, time: .shortened))")
                                     .font(TypeScale.caption).foregroundStyle(Ink.ink3)
@@ -196,7 +196,7 @@ struct StudyMemoryView: View {
                                     }
                                 }
                                 Button("编辑") { editing = EditTarget(record: record, category: category) }.font(TypeScale.caption)
-                            }.padding(.vertical, 4)
+                            }.padding(.vertical, Space.xs)
                         }
                         Button("添加记录") { editing = EditTarget(record: nil, category: category) }
                     }
@@ -204,7 +204,7 @@ struct StudyMemoryView: View {
                 if !pending.isEmpty {
                     Section("待处理") {
                         ForEach(pending) { item in
-                            VStack(alignment: .leading, spacing: 8) {
+                            VStack(alignment: .leading, spacing: Space.s) {
                                 Text(item.command.text)
                                 Text(item.error ?? "等待完成保存").font(TypeScale.caption).foregroundStyle(Ink.ink3)
                                 HStack {
@@ -225,7 +225,7 @@ struct StudyMemoryView: View {
                             Text(event.after.source.quote).font(TypeScale.caption).foregroundStyle(Ink.ink3)
                             Button("撤销这次修改") { store.undoStudyEvent(event) }
                         } label: {
-                            VStack(alignment: .leading, spacing: 4) {
+                            VStack(alignment: .leading, spacing: Space.xs) {
                                 Text(StudyReceipt(event: event).message)
                                 Text(event.date.formatted(date: .abbreviated, time: .shortened)).font(TypeScale.caption).foregroundStyle(Ink.ink3)
                             }

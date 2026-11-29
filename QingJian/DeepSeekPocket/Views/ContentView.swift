@@ -21,6 +21,7 @@ struct ContentView: View {
     @State private var intakeToReview: ShareIntakeItem?
     @State private var reviewingBackup = false
     @State private var showSidebar = previewFlag("sidebar")
+    @Environment(\.motionLowPower) private var lowPower
     @State private var keyboardVisible = false
     @State private var composerPanelHeight: CGFloat = 130
     @AppStorage(AppearanceMode.key) private var appearance = AppearanceMode.system.rawValue
@@ -44,6 +45,7 @@ struct ContentView: View {
                                    openAllChats: { showAllChats = true })
                         .environmentObject(store)
                         .environmentObject(profile)
+                        .environment(\.motionLowPower, lowPower)
                         .preferredColorScheme(AppearanceMode.scheme(appearance))
                 },
                 main: NavigationStack {
@@ -63,6 +65,7 @@ struct ContentView: View {
                 .ignoresSafeArea(.keyboard, edges: .bottom)
                 .environmentObject(store)
                 .environmentObject(profile)
+                .environment(\.motionLowPower, lowPower)
                 .preferredColorScheme(AppearanceMode.scheme(appearance))
             )
             .ignoresSafeArea()
@@ -372,6 +375,10 @@ struct ChatScreen: View {
     }
     @State private var editedMessage: ChatMessage?
     @State private var editingThreadID: UUID?
+    @Namespace private var zoomSpace
+    @Environment(\.motionLowPower) private var lowPower
+    @State private var flowerOrigin: CGPoint = .zero
+    @State private var flowerReplyID: UUID?
     @State private var thinkingTarget: ThinkingTarget?
     @State private var pendingSuggestedReply: PendingSuggestedReply?
     /// Following the end of the conversation (kept on `scrollBox`, see there).
@@ -399,6 +406,7 @@ struct ChatScreen: View {
     @State private var afterAttachmentDismissal: (() -> Void)?
     @StateObject private var systemPickers = DocumentPicker()
     @State private var reportDetails: String?
+    @State private var acceptedApproval: ToolApproval?
     @State private var agentTimelineTarget: AgentTimelineTarget?
     @State private var showWorkspaceSheet = false
     @State private var selectedDeliverable: ProjectDeliverable?
@@ -466,9 +474,17 @@ struct ChatScreen: View {
     /// Sends with the 1.47 motion: a firm tap, your message rises out of the composer and
     /// the page glides up after it.
     private func sendAnimated(_ text: String, images: [Data]) -> Bool {
-        Haptic.send()
+        let first = isEmptyPage && !reduceMotion && flowerOrigin != .zero
+        let sent = withAnimation(first || reduceMotion ? Motion.fade : Motion.lively) {
+            store.send(text, images: images)
+        }
+        guard sent else { return false }
         lastSendAt = Date()
-        return withMotion(Motion.lively) { store.send(text, images: images) }
+        Haptic.send()
+        if first, let reply = store.activeThread?.messages.last, reply.role == .assistant, reply.state == .streaming {
+            flowerReplyID = reply.id
+        }
+        return true
     }
 
     private func takeGhost(send: Bool) {
@@ -501,13 +517,13 @@ struct ChatScreen: View {
                 } label: {
                     // Turns a full circle each time, so you feel it fetch the next one.
                     Image(systemName: "arrow.triangle.2.circlepath")
-                        .font(.system(size: 13, weight: .regular))
+                        .font(.system(size: SymbolSize.inline, weight: .regular))
                         .rotationEffect(.degrees(Double(suggestionIndex) * 180))
                         .animation(Motion.lively.motionSafe, value: suggestionIndex)
                         .foregroundStyle(Ink.ink2)
                         .frame(width: 32, height: 32)
                         .background(Ink.card, in: Circle())
-                        .overlay(Circle().stroke(Ink.line, lineWidth: 0.6))
+                        .overlay(Circle().stroke(Ink.line, lineWidth: SurfaceStyle.rule))
                         .contentShape(Circle())
                 }
                 .buttonStyle(.pressFeedback)
@@ -520,7 +536,6 @@ struct ChatScreen: View {
     @State private var scrollBox = TranscriptScrollBox()
     // 1.47 motion: how far the transcript has settled in after a chat switch (0 to 1), when you
     // last sent (so the scroll that follows glides), and the answer that has just finished here.
-    @State private var threadEntrance: Double = 1
     @State private var lastSendAt = Date.distantPast
     @State private var justFinishedID: UUID?
     @State private var bottomObstruction: CGFloat = 0
@@ -665,6 +680,7 @@ struct ChatScreen: View {
         hasher.combine(quotingMessage != nil)
         hasher.combine(ghostSource?.id)
         hasher.combine(suggestionIndex)
+        hasher.combine(acceptedApproval?.id)
         hasher.combine(store.pendingApproval?.id)
         hasher.combine(store.pendingApproval?.threadID == store.activeThreadID)
         hasher.combine(store.searchingThreadID == store.activeThreadID && store.isGenerating)
@@ -679,11 +695,12 @@ struct ChatScreen: View {
     private var transcript: some View {
         let bottomClearance = composerPanelHeight + effectiveBottomObstruction
         return ZStack(alignment: .bottom) {
-            if isEmptyPage {
+            if isEmptyPage || flowerReplyID != nil {
                 VStack(spacing: 0) {
                     Spacer(minLength: 12)
                     WelcomeView(name: profile.name, page: store.activeThreadID ?? UUID(), projectName: store.activeProject?.name,
-                                incognito: store.activeThread?.keepsOutOfMemory == true)
+                                incognito: store.activeThread?.keepsOutOfMemory == true,
+                                leaving: flowerReplyID != nil, measure: { if isEmptyPage { flowerOrigin = $0 } })
                         .id(store.activeThreadID)
                     Spacer(minLength: 12)
                 }
@@ -693,7 +710,10 @@ struct ChatScreen: View {
                 .onTapGesture {
                     if isComposerFocused { focusComposer(false) }
                 }
-            } else {
+                .allowsHitTesting(isEmptyPage)
+                .accessibilityHidden(!isEmptyPage)
+            }
+            if !isEmptyPage {
                 let rowSpacing: CGFloat = 30
                 let totalMessagesCount = store.activeThread?.messages.count ?? 0
                 ScrollViewReader { scrollProxy in
@@ -718,9 +738,6 @@ struct ChatScreen: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, Personal.margin).padding(.top, 10).padding(.bottom, 18)
-                        // 1.47: a chat you switch to settles in instead of snapping into place.
-                        .opacity(threadEntrance)
-                        .offset(y: (1 - threadEntrance) * 14)
                     }
                     .accessibilityIdentifier("chat-scroll")
                     // Native iOS 26 soft edge blur at both top and bottom so text gently dissolves
@@ -770,6 +787,7 @@ struct ChatScreen: View {
                         if phase == .interacting || phase == .decelerating {
                             if timeReveal.offset != 0 { timeReveal.offset = 0 }
                         }
+                        if phase == .interacting { flowerReplyID = nil }
                         transcriptPhase(phase)
                     }
                     .onChange(of: store.activeThread?.messages.count) { _, _ in
@@ -792,8 +810,24 @@ struct ChatScreen: View {
                 projectMenu: { projectPill },
                 jumpToLatest: jumpToLatest
             )
-            .padding(.horizontal, 16)
+            .padding(.horizontal, Space.l)
             .padding(.bottom, bottomClearance + 8)
+        }
+        .coordinateSpace(name: "chat-transcript")
+        .environment(\.flowerMessageID, flowerReplyID)
+        .overlayPreferenceValue(FlowerDestination.self) { anchors in
+            GeometryReader { proxy in
+                if let id = flowerReplyID, let anchor = anchors[id], !reduceMotion {
+                    TravelingFlower(origin: flowerOrigin, destination: proxy[anchor]) {
+                        if flowerReplyID == id { flowerReplyID = nil }
+                    }.id(id)
+                }
+            }.allowsHitTesting(false).accessibilityHidden(true)
+        }
+        .task(id: flowerReplyID) {
+            guard let id = flowerReplyID else { return }
+            try? await Task.sleep(for: Motion.Flower.window)
+            if !Task.isCancelled && flowerReplyID == id { flowerReplyID = nil }
         }
     }
 
@@ -803,6 +837,13 @@ struct ChatScreen: View {
     // on ChatScreen, and the transcript preference stays inside its hosting tree.
     private var chatLayout: some View {
         KeyboardChatLayout(
+            threadID: store.activeThreadID,
+            switchDirection: { old, new in
+                guard let previous = store.threads.first(where: { $0.id == old }), !store.isHidden(previous),
+                      let next = store.threads.first(where: { $0.id == new }), !store.isHidden(next),
+                      !ConversationHistory.memberIDs(for: new, in: store.threads).contains(old) else { return nil }
+                return 1
+            },
             layoutSignature: composerLayoutSignature,
             onBottomObstructionChange: { obstructed in
                 if abs(bottomObstruction - obstructed) > 0.5 {
@@ -810,9 +851,11 @@ struct ChatScreen: View {
                 }
             }
         ) {
-            transcript.environmentObject(store).environmentObject(profile)
+            transcriptWithPreviews.environmentObject(store).environmentObject(profile)
+                .environment(\.chatZoomSpace, zoomSpace).environment(\.motionLowPower, lowPower)
         } composer: {
             composer.fixedSize(horizontal: false, vertical: true)
+                .environment(\.motionLowPower, lowPower)
                 .environmentObject(store).environmentObject(profile)
         }
         // Up under the status bar and down behind the Home Indicator so prose glides smoothly
@@ -835,7 +878,7 @@ struct ChatScreen: View {
                         openProject(activeProject.id)
                     } label: {
                         Image(systemName: "chevron.left")
-                            .font(.system(size: 15.5, weight: .medium))
+                            .font(.system(size: SymbolSize.inline, weight: .regular))
                     }
                     .accessibilityLabel("返回项目 \(activeProject.name)")
                     .accessibilityIdentifier("chat-back-to-project")
@@ -848,7 +891,7 @@ struct ChatScreen: View {
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: activeProject.studySubject != nil ? "graduationcap" : "tray.full")
-                                .font(.system(size: 13.5, weight: .regular))
+                                .font(.system(size: SymbolSize.inline, weight: .regular))
                             Text(activeProject.name.count > 9 ? String(activeProject.name.prefix(8)) + "…" : activeProject.name)
                                 .font(.system(size: 14, weight: .medium))
                                 .lineLimit(1)
@@ -871,14 +914,14 @@ struct ChatScreen: View {
                         focusComposer(false)
                         showWorkspaceSheet = true
                     } label: {
-                        Image(systemName: "doc.text").font(.system(size: 15.5, weight: .regular))
+                        Image(systemName: "doc.text").font(.system(size: SymbolSize.inline, weight: .regular))
                     }
                     .accessibilityLabel("项目成果与资料库")
                     .accessibilityIdentifier("workspace-sheet-button")
                 }
                 // A new page stays in the project you are in.
                 Button { store.createThread(in: store.activeThread?.projectID); followsOutput = true } label: {
-                    Image(systemName: "square.and.pencil").font(.system(size: 16, weight: .regular))
+                    Image(systemName: "square.and.pencil").font(.system(size: SymbolSize.inline, weight: .regular))
                 }
                     .accessibilityLabel("新建对话")
                 if !isEmptyPage || store.activeProject != nil { titleMenu }
@@ -945,6 +988,7 @@ struct ChatScreen: View {
     private var chatWithGenerationEvents: some View {
         chatWithFocusEvents
         .onChange(of: store.activeThread?.messages.count) { _, _ in refreshContextStats() }
+        .onChange(of: store.pendingApproval?.id) { _, id in if id != nil { acceptedApproval = nil } }
         .onChange(of: store.isGenerating) { _, generating in if !generating { refreshContextStats() } }
         // An answer here has just finished: 「嗒嗒」, and its controls rise in.
         .onChange(of: store.generatingThreadID) { old, new in answerEnded(writingIn: old, now: new) }
@@ -984,6 +1028,8 @@ struct ChatScreen: View {
     }
 
     private func activeChatChanged(from oldID: UUID?, to newID: UUID?) {
+        flowerReplyID = nil
+        acceptedApproval = nil
         // Typing still waiting belongs to the chat you were in.
         draftPushTask?.cancel(); draftPushTask = nil
         if let old = draftThreadID, old != newID, store.draft(of: old) != localDraft { store.setDraft(localDraft, threadID: old) }
@@ -1002,19 +1048,8 @@ struct ChatScreen: View {
         scrollUIState.showJumpToLatest = false
         StreamHaptics.shared.silence()
         justFinishedID = nil
-        // The new chat settles in: drawn a little low and clear, then eased up into place.
-        // Not for a retry or an edit, which open a new version of the same conversation.
-        let sameConversation = oldID.flatMap { old in
-            newID.map { ConversationHistory.memberIDs(for: $0, in: store.threads).contains(old) }
-        } ?? false
-        if !reduceMotion && !sameConversation {
-            var still = Transaction()
-            still.disablesAnimations = true
-            withTransaction(still) { threadEntrance = 0 }
-        }
         DispatchQueue.main.async {
             if store.activeThreadID == newID && shouldFollowOutput { scrollBox.scrollToBottom() }
-            withMotion(Motion.gentle) { threadEntrance = 1 }
         }
     }
 
@@ -1032,14 +1067,18 @@ struct ChatScreen: View {
         .sheet(item: $editedMessage, onDismiss: finishMessageEditing) { message in EditMessageView(message: message) }
     }
 
-    private var chatWithToolSheets: some View {
-        chatWithMessageSheets
-        .sheet(item: $thinkingTarget) { target in ThinkingSheet(target: target).environmentObject(store) }
+    private var transcriptWithPreviews: some View {
+        transcript
+        .sheet(item: $thinkingTarget) { target in
+            ThinkingSheet(target: target).environmentObject(store)
+                .zoomDestination(ChatZoomSource.thinking(target.messageID), in: zoomSpace)
+        }
         .sheet(item: $agentTimelineTarget) { target in
             AgentWorkingTimelineSheet(target: target).environmentObject(store)
+                .zoomDestination(ChatZoomSource.timeline(target.messageID), in: zoomSpace)
         }
         .sheet(item: $selectedSavedFile) { file in
-            SavedFileSheet(file: file)
+            SavedFileSheet(file: file).zoomDestination(ChatZoomSource.file(file.id), in: zoomSpace)
         }
         .sheet(item: $selectedDeliverable) { item in
             DeliverableDetailSheet(deliverable: item) { target in
@@ -1049,7 +1088,12 @@ struct ChatScreen: View {
                 focusComposer(true)
             }
             .environmentObject(store)
+            .zoomDestination(ChatZoomSource.deliverable(item.id), in: zoomSpace)
         }
+    }
+
+    private var chatWithToolSheets: some View {
+        chatWithMessageSheets
         .sheet(isPresented: $showWorkspaceSheet) {
             ProjectWorkspaceSheet(
                 projectID: store.activeThread?.projectID,
@@ -1198,7 +1242,7 @@ struct ChatScreen: View {
             .id(message.id)
             // Sent inside an animation: yours comes up out of the composer, the answer's
             // first line rises in under it.
-            .transition(message.role == .user ? AnyTransition.sent : AnyTransition.rise)
+            .transition(flowerReplyID != nil || reduceMotion ? .opacity : (message.role == .user ? .sent : .rise))
         }
     }
 
@@ -1417,7 +1461,7 @@ struct ChatScreen: View {
             }
         } label: {
             HStack(spacing: 5) {
-                Image(systemName: current == nil ? "folder" : "folder.fill").font(.system(size: 14))
+                Image(systemName: current == nil ? "folder" : "folder.fill").font(.system(size: SymbolSize.inline, weight: .regular))
                 if let name = current?.name {
                     // As wide as the name: a max-width frame stretched "11" to a long bar.
                     Text(name.count > 8 ? String(name.prefix(7)) + "…" : name).lineLimit(1).fixedSize()
@@ -1535,7 +1579,7 @@ struct ChatScreen: View {
         }
         // A soft neutral capsule matching Claude iOS ("Opus 5.5 中等").
         .font(.system(size: 13.5)).monospacedDigit()
-        .padding(.horizontal, 12).frame(height: 34)
+        .padding(.horizontal, Space.m).frame(height: 34)
         .background(Ink.raised, in: Capsule())
         .contentShape(Capsule())
         .animation(Motion.snappy.motionSafe, value: store.pillModelTitle + store.pillEffortTitle)
@@ -1545,8 +1589,8 @@ struct ChatScreen: View {
     // The web switch: a slim muted globe beside the model pill. Turned on, the globe
     // gives a small bounce, takes the accent and 「联网」 slides out beside it.
     private var webToggleLabel: some View {
-        HStack(spacing: 4) {
-            Image(systemName: "globe").font(.system(size: 15.5, weight: .light))
+        HStack(spacing: Space.xs) {
+            Image(systemName: "globe").font(.system(size: SymbolSize.inline, weight: .regular))
                 .symbolEffect(.bounce, value: store.webSearchEnabled)
             if store.webSearchEnabled {
                 Text("联网").font(.system(size: 13, weight: .medium))
@@ -1728,7 +1772,7 @@ struct ChatScreen: View {
             focusComposer(false)
             showAddToChatSheet = true
         } label: {
-            Image(systemName: "plus").font(.system(size: 15.5, weight: .regular))
+            Image(systemName: "plus").font(.system(size: SymbolSize.inline, weight: .regular))
                 .foregroundStyle(Ink.ink2)
                 .frame(width: 34, height: 34)
                 .background(Ink.raised, in: Circle())
@@ -1831,7 +1875,7 @@ struct ChatScreen: View {
                     .shimmering()
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, Space.s)
             .transition(.barRise)
         }
     }
@@ -1962,8 +2006,8 @@ struct ChatScreen: View {
                     .accessibilityLabel("/\(command.name)：\(command.detail)")
                 }
             }
-            .background(Ink.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Ink.line, lineWidth: 0.6))
+            .background(Ink.raised, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).stroke(Ink.line, lineWidth: SurfaceStyle.rule))
             .transition(.barRise)
         }
     }
@@ -1995,11 +2039,18 @@ struct ChatScreen: View {
         let isCurrentGenerating = store.isGenerating(in: store.activeThreadID)
         let steerDraft = localDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let canSteerCurrentRun = isCurrentGenerating && !steerDraft.isEmpty && pendingImages.isEmpty && pendingDocuments.isEmpty
-        return VStack(spacing: 8) {
+        return VStack(spacing: Space.s) {
             chatStatusNotice
             if let approval = store.pendingApproval {
                 if approval.threadID == store.activeThreadID {
-                    InlineToolApprovalCard(approval: approval) { store.resolveApproval($0) }
+                    InlineToolApprovalCard(approval: approval) { allowed in
+                        guard store.pendingApproval?.id == approval.id else { return }
+                        withAnimation(reduceMotion ? Motion.fade : Motion.list) {
+                            acceptedApproval = allowed ? approval : nil
+                            store.resolveApproval(allowed)
+                        }
+                        if allowed { Haptic.select() }
+                    }
                 } else {
                     ComposerNoticeBar(text: "另一个对话在等你确认一个操作。", actionTitle: "前往", action: {
                         if let target = store.threads.first(where: { $0.id == approval.threadID }), !store.isHidden(target) {
@@ -2007,6 +2058,16 @@ struct ChatScreen: View {
                         }
                     })
                 }
+            }
+            if store.pendingApproval == nil, let receipt = acceptedApproval, receipt.threadID == store.activeThreadID {
+                Label("已允许", systemImage: "checkmark")
+                    .font(TypeScale.caption).foregroundStyle(Ink.ink2)
+                    .frame(maxWidth: .infinity, alignment: .leading).transition(.opacity)
+                    .task(id: receipt.id) {
+                        try? await Task.sleep(for: Motion.Work.confirmationHold)
+                        guard !Task.isCancelled, acceptedApproval?.id == receipt.id else { return }
+                        withAnimation(Motion.fade) { acceptedApproval = nil }
+                    }
             }
             if let notice = store.composerNotice,
                notice.threadID == nil || notice.threadID == store.activeThreadID,
@@ -2017,13 +2078,13 @@ struct ChatScreen: View {
             slashCommandBar
             ghostBar
             if store.searchingThreadID == store.activeThreadID && store.isGenerating {
-                HStack(spacing: 8) {
+                HStack(spacing: Space.s) {
                     ThinkingMark(live: true, size: 14)
                     Text("正在深度联网检索与核对正文…").font(TypeScale.caption).foregroundStyle(Ink.ink2)
                         .shimmering()
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, Space.s)
                 .transition(.barRise)
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("web-search-progress")
@@ -2036,9 +2097,9 @@ struct ChatScreen: View {
                         .font(TypeScale.caption).foregroundStyle(Ink.ink3)
                 }.padding(.bottom, 2)
             }
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: Space.m) {
                 if photoLoadThreadID != nil {
-                    HStack(spacing: 8) {
+                    HStack(spacing: Space.s) {
                         ProgressView()
                         Text(photoLoadThreadID == store.activeThreadID ? "正在读取图片…" : "正在为原对话读取图片…")
                             .font(TypeScale.tiny).foregroundStyle(Ink.ink3)
@@ -2047,7 +2108,7 @@ struct ChatScreen: View {
                     }
                 }
                 if fileImportThreadID != nil {
-                    HStack(spacing: 8) {
+                    HStack(spacing: Space.s) {
                         ProgressView()
                         Text(fileImportProgress).font(TypeScale.tiny).foregroundStyle(Ink.ink3).lineLimit(2)
                         Spacer(minLength: 4)
@@ -2056,7 +2117,7 @@ struct ChatScreen: View {
                 }
                 if !pendingDocuments.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
+                        HStack(spacing: Space.s) {
                             ForEach(pendingDocuments) { doc in
                                 HStack(spacing: 6) {
                                     Button {
@@ -2067,7 +2128,7 @@ struct ChatScreen: View {
                                     } label: {
                                         HStack(spacing: 6) {
                                             Image(systemName: "doc.text")
-                                                .font(.system(size: 13, weight: .medium))
+                                                .font(.system(size: SymbolSize.inline, weight: .regular))
                                                 .foregroundStyle(Ink.seal)
                                             VStack(alignment: .leading, spacing: 1) {
                                                 Text(doc.fileExtension.isEmpty ? doc.name : "\(doc.name).\(doc.fileExtension)")
@@ -2082,24 +2143,24 @@ struct ChatScreen: View {
                                         }
                                         .contentShape(Rectangle())
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(.pressFeedback)
                                     Button {
                                         withMotion(Motion.snappy) { pendingDocuments.removeAll { $0.id == doc.id } }
                                     } label: {
                                         Image(systemName: "xmark")
-                                            .font(.system(size: 9, weight: .bold))
+                                            .font(.system(size: SymbolSize.accessory, weight: .regular))
                                             .foregroundStyle(Ink.onSolid)
                                             .frame(width: 18, height: 18)
                                             .background(Ink.solid, in: Circle())
                                             .contentShape(Rectangle())
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(.pressFeedback)
                                     .accessibilityLabel("移除文件 \(doc.name)")
                                 }
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 7)
-                                .background(Ink.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Ink.line, lineWidth: 1))
+                                .background(Ink.raised, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).stroke(Ink.line, lineWidth: SurfaceStyle.rule))
                                 .transition(.pop)
                             }
                         }
@@ -2115,14 +2176,14 @@ struct ChatScreen: View {
                             ForEach(pendingImages) { item in
                                 Image(uiImage: item.preview).resizable().scaledToFill()
                                     .frame(width: 64, height: 64)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .clipShape(RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
                                     .overlay(alignment: .topTrailing) {
                                         Button { withMotion(Motion.snappy) { pendingImages.removeAll { $0.id == item.id } } } label: {
-                                            Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
+                                            Image(systemName: "xmark").font(.system(size: SymbolSize.accessory, weight: .regular))
                                                 .foregroundStyle(Ink.onSolid)
                                                 .frame(width: 20, height: 20).background(Ink.solid, in: Circle())
                                                 .padding(3).contentShape(Rectangle())
-                                        }.buttonStyle(.plain).accessibilityLabel("移除这张图片")
+                                        }.buttonStyle(.pressFeedback).accessibilityLabel("移除这张图片")
                                     }
                                     .transition(.pop)
                             }
@@ -2132,7 +2193,7 @@ struct ChatScreen: View {
                     .transition(.barRise)
                 }
                 if let quote = quotingMessage {
-                    HStack(spacing: 8) {
+                    HStack(spacing: Space.s) {
                         RoundedRectangle(cornerRadius: 1.5, style: .continuous)
                             .fill(Ink.seal)
                             .frame(width: 3)
@@ -2152,15 +2213,15 @@ struct ChatScreen: View {
                             withMotion(Motion.snappy) { quotingMessage = nil }
                         } label: {
                             Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 16))
+                                .font(.system(size: SymbolSize.inline, weight: .regular))
                                 .foregroundStyle(Ink.ink3)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.pressFeedback)
                         .accessibilityLabel("取消引用回复")
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
-                    .background(Ink.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(Ink.raised, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
                     .transition(.barRise)
                 }
                 Group {
@@ -2190,7 +2251,7 @@ struct ChatScreen: View {
                                             .frame(maxWidth: .infinity, alignment: .leading)
                                             .contentShape(Rectangle())
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(.pressFeedback)
                                     .id(ghost)
                                     // A new suggestion drifts up into the field; 换一条 swaps it the same way.
                                     .transition(.ghostSwap)
@@ -2283,10 +2344,10 @@ struct ChatScreen: View {
                             Haptic.tap()
                             store.imageGenerationEnabled = false
                         } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "wand.and.stars").font(.system(size: 13, weight: .medium))
+                            HStack(spacing: Space.xs) {
+                                Image(systemName: "wand.and.stars").font(.system(size: SymbolSize.inline, weight: .regular))
                                 Text("画图").font(.system(size: 13, weight: .medium))
-                                Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+                                Image(systemName: "xmark").font(.system(size: SymbolSize.accessory, weight: .regular))
                             }
                             .foregroundStyle(Ink.seal)
                             .frame(height: 34)
@@ -2320,14 +2381,14 @@ struct ChatScreen: View {
                                 focusComposer(false)
                             }
                         } label: {
-                            HStack(spacing: 4) {
+                            HStack(spacing: Space.xs) {
                                 Text("追加")
                                     .font(.system(size: 13.5, weight: .semibold))
                                 Image(systemName: "arrow.up")
-                                    .font(.system(size: 13, weight: .semibold))
+                                    .font(.system(size: SymbolSize.inline, weight: .regular))
                             }
                             .foregroundStyle(Ink.sendGlyph)
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, Space.m)
                             .frame(height: 34)
                             .background(Ink.sendFill, in: Capsule())
                             .contentShape(Capsule())
@@ -2342,7 +2403,7 @@ struct ChatScreen: View {
                                 showVoiceDictationSheet = true
                             } label: {
                                 Image(systemName: "mic")
-                                    .font(.system(size: 16, weight: .regular))
+                                    .font(.system(size: SymbolSize.inline, weight: .regular))
                                     .foregroundStyle(Ink.ink2)
                                     .frame(width: 34, height: 34)
                                     .contentShape(Circle())
@@ -2390,7 +2451,7 @@ struct ChatScreen: View {
                     }
                 }
             }
-            .padding(.horizontal, 11).padding(.top, 12).padding(.bottom, 9)
+            .padding(.horizontal, 11).padding(.top, Space.m).padding(.bottom, 9)
             .clearGlass(radius: 26)
             if store.isGenerating && store.generatingThreadID != store.activeThreadID {
                 Button {
@@ -2406,14 +2467,14 @@ struct ChatScreen: View {
                         .foregroundStyle(Ink.ink3)
                         .padding(.vertical, 2)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressFeedback)
             }
         }
         // When idle, `keyboardLayoutGuide.topAnchor` already sits at `safeAreaLayoutGuide.bottomAnchor`
         // (34pt above screen bottom on iPhone Air), so 0pt extra bottom padding lands the Liquid Glass
         // card at the exact Claude position; when keyboard is open, add 8pt breathing room above keyboard.
-        .padding(.horizontal, 16)
-        .padding(.top, 4)
+        .padding(.horizontal, Space.l)
+        .padding(.top, Space.xs)
         .padding(.bottom, keyboardVisible ? 8 : 0)
         .background(alignment: .bottom) {
             LinearGradient(
@@ -2460,37 +2521,12 @@ private struct SendButtonFace: View {
                 .font(.system(size: mode == .stop ? 11 : 14, weight: ready ? .semibold : .medium))
                 .foregroundStyle(mode == .stop ? Ink.ink : (ready ? Ink.sendGlyph : Ink.ink3.opacity(0.65)))
                 .contentTransition(.symbolEffect(.replace.downUp))
-            if mode == .stop {
-                WorkingArc().transition(.opacity)
-            }
         }
         .frame(width: 34, height: 34)
-        .scaleEffect(ready && !reduceMotion ? 1 : (mode == .stop ? 1 : 0.94))
+        .scaleEffect(reduceMotion || ready || mode == .stop ? 1 : 0.94)
         .opacity(ready && !enabled ? 0.42 : 1)
         .contentShape(Circle())
         .animation(Motion.lively.motionSafe, value: mode)
-    }
-}
-
-/// A short accent arc going round a circular control while work is under way.
-@MainActor
-struct WorkingArc: View {
-    var lineWidth: CGFloat = 1.6
-    @State private var spinning = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        Circle()
-            .trim(from: 0, to: 0.24)
-            .stroke(Ink.seal, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-            .padding(lineWidth / 2)
-            .rotationEffect(.degrees(spinning ? 360 : 0))
-            .opacity(reduceMotion ? 0.6 : 1)
-            .onAppear {
-                guard !reduceMotion else { return }
-                withAnimation(.linear(duration: 1.1).repeatForever(autoreverses: false)) { spinning = true }
-            }
-            .accessibilityHidden(true)
     }
 }
 
@@ -2531,7 +2567,7 @@ private struct ChatFloatingControlsOverlay<ProjectMenu: View>: View {
                 }
                 if showJump {
                     Button(action: jumpToLatest) {
-                        Image(systemName: "arrow.down").font(.system(size: 15, weight: .medium))
+                        Image(systemName: "arrow.down").font(.system(size: SymbolSize.inline, weight: .regular))
                             .foregroundStyle(Ink.ink)
                             .frame(width: 40, height: 40)
                             .floatingGlass(in: AnyShape(Circle()))
@@ -2638,7 +2674,7 @@ private struct ChatMessageBrowser: View {
         .claudeGroupedListStyle()
     }
     private var emptyResults: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: Space.s) {
             Text(request.mode == .bookmarks && term.isEmpty ? "还没有收藏消息" : "没有找到匹配的消息")
                 .font(TypeScale.body).foregroundStyle(Ink.ink)
             Text(request.mode == .bookmarks && term.isEmpty ? "长按对话中的消息，选择「收藏消息」。" : "试试更短的关键词。")
@@ -2665,19 +2701,19 @@ private struct ChatMessageMatchRow: View {
     var body: some View {
         Button(action: open) {
             VStack(alignment: .leading, spacing: 9) {
-                HStack(spacing: 8) {
+                HStack(spacing: Space.s) {
                     Text(message.role == .user ? "你" : "Sermo").font(TypeScale.label).foregroundStyle(Ink.seal)
                     Text(MessageTime.label(message.createdAt)).font(TypeScale.tiny).foregroundStyle(Ink.ink3)
                     Spacer(minLength: 4)
                     if message.isBookmarked == true {
-                        Image(systemName: "bookmark.fill").font(.system(size: 11)).foregroundStyle(Ink.seal).accessibilityLabel("已收藏")
+                        Image(systemName: "bookmark.fill").font(.system(size: SymbolSize.accessory, weight: .regular)).foregroundStyle(Ink.seal).accessibilityLabel("已收藏")
                     }
-                    Image(systemName: "arrow.up.right").font(.system(size: 10)).foregroundStyle(Ink.ink3).accessibilityHidden(true)
+                    Image(systemName: "arrow.up.right").font(.system(size: SymbolSize.accessory, weight: .regular)).foregroundStyle(Ink.ink3).accessibilityHidden(true)
                 }
                 Text(highlightedExcerpt).font(TypeScale.body).foregroundStyle(Ink.ink).lineLimit(4)
                     .frame(maxWidth: .infinity, alignment: .leading).multilineTextAlignment(.leading)
             }.padding(.vertical, 7).contentShape(Rectangle())
-        }.buttonStyle(.plain)
+        }.buttonStyle(.pressFeedback)
     }
     private var excerpt: String {
         guard !message.content.isEmpty else {
@@ -2743,6 +2779,7 @@ struct MessageView: View, Equatable {
     var openSavedFile: (SavedFile) -> Void = { _ in }
     @State private var selecting = false
     @State private var showSourcesSheet = false
+    @Namespace private var documentZoom
     @State private var showDocumentArtifact = false
 
     nonisolated static func == (lhs: MessageView, rhs: MessageView) -> Bool {
@@ -2781,14 +2818,14 @@ struct MessageView: View, Equatable {
             if let label = message.directive {
                 // A request the app sent on your behalf: a quiet marker instead of a message,
                 // with what you should read underneath.
-                VStack(spacing: 12) {
+                VStack(spacing: Space.m) {
                     Text("— \(label) —").font(TypeScale.caption).foregroundStyle(Ink.ink3)
                         .accessibilityLabel(label)
                     if let detail = message.directiveDetail, !detail.isEmpty {
                         Text(detail).font(TypeScale.label).foregroundStyle(Ink.ink2).lineSpacing(5)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(16)
-                            .background(Ink.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .padding(Space.l)
+                            .background(Ink.raised, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
                             .accessibilityLabel("前情提要：\(detail)")
                     }
                 }
@@ -2843,13 +2880,14 @@ struct MessageView: View, Equatable {
         }
         .sheet(isPresented: $showDocumentArtifact) {
             ArtifactPreviewSheet(artifact: .document(markdown: message.content, title: documentArtifactTitle))
+                .zoomDestination(message.id, in: documentZoom)
         }
     }
 
     // Your message on the right in a light bubble; the answer as open text below it,
     // with its controls underneath (the Claude app's layout).
     private var content: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: Space.m) {
             if message.role == .user {
                 userBubble
             } else {
@@ -2860,7 +2898,7 @@ struct MessageView: View, Equatable {
                     let isEmptyFailure = message.state == .failed && message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     if isEmptyFailure {
                         if isLast {
-                            HStack(spacing: 12) {
+                            HStack(spacing: Space.m) {
                                 Button { regenerate() } label: {
                                     Label("重试", systemImage: "arrow.clockwise")
                                         .font(.system(size: 13.5, weight: .medium))
@@ -2898,8 +2936,8 @@ struct MessageView: View, Equatable {
                     Text(quoteDecoded.userText).userMessageStyle().lineSpacing(max(Personal.lineSpacing - 2, 3)).chineseReading()
                         .foregroundStyle(Ink.ink)
                         .textSelection(.enabled)
-                        .padding(.horizontal, 16).padding(.vertical, 11)
-                        .background(Personal.bubble, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .padding(.horizontal, Space.l).padding(.vertical, 11)
+                        .background(Personal.bubble, in: RoundedRectangle(cornerRadius: Radius.field, style: .continuous))
                 }
             }
         }
@@ -2951,11 +2989,11 @@ struct MessageView: View, Equatable {
                         } label: {
                             HStack(spacing: 5) {
                                 Image(systemName: "globe")
-                                    .font(.system(size: 13, weight: .regular))
-                                Text("\(sources.count) 个来源")
+                                    .font(.system(size: SymbolSize.inline, weight: .regular))
+                                Text("\(sources.count) 个来源").modifier(SourceCountMotion(count: sources.count))
                                     .font(.system(size: 13, weight: .regular))
                                 Image(systemName: "chevron.right")
-                                    .font(.system(size: 10, weight: .medium))
+                                    .font(.system(size: SymbolSize.accessory, weight: .regular))
                                     .foregroundStyle(Ink.ink3.opacity(0.7))
                             }
                             .foregroundStyle(Ink.ink2)
@@ -2970,13 +3008,13 @@ struct MessageView: View, Equatable {
                             Haptic.tap()
                             showDocumentArtifact = true
                         } label: {
-                            HStack(spacing: 4) {
+                            HStack(spacing: Space.xs) {
                                 Image(systemName: "doc.richtext")
-                                    .font(.system(size: 12, weight: .regular))
+                                    .font(.system(size: SymbolSize.accessory, weight: .regular))
                                 Text("独立文稿预览")
                                     .font(.system(size: 13, weight: .regular))
                                 Image(systemName: "chevron.right")
-                                    .font(.system(size: 10, weight: .medium))
+                                    .font(.system(size: SymbolSize.accessory, weight: .regular))
                                     .foregroundStyle(Ink.ink3.opacity(0.7))
                             }
                             .foregroundStyle(Ink.ink2)
@@ -2984,7 +3022,8 @@ struct MessageView: View, Equatable {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.pressFeedback)
-                        .accessibilityLabel("在独立文稿卡片中阅读")
+                        .zoomSource(message.id, in: documentZoom)
+                    .accessibilityLabel("在独立文稿卡片中阅读")
                     }
                     Spacer(minLength: 0)
                 }
@@ -3025,6 +3064,7 @@ struct MessageView: View, Equatable {
             DeliverableFileRowList(deliverables: deliverables, open: openDeliverable)
                 .transition(.rise)
         }
+        if message.state == .streaming { PendingSavedFiles(threadID: threadID, messageID: message.id) }
         if !savedFiles.isEmpty {
             SavedFileRowList(files: savedFiles, open: openSavedFile)
                 .transition(.rise)
@@ -3080,23 +3120,23 @@ struct ReplySuggestionPanel: View {
         if message.replySuggestions != nil {
             EmptyView()
         } else if store.isSuggesting(threadID: threadID, messageID: message.id) {
-            HStack(spacing: 8) {
+            HStack(spacing: Space.s) {
                 ThinkingMark(live: true, size: 13)
                 Text("正在想几种回复…").font(TypeScale.caption).foregroundStyle(Ink.ink3)
                     .shimmering()
             }
-            .padding(.top, 10).padding(.vertical, 4)
+            .padding(.top, 10).padding(.vertical, Space.xs)
             .transition(.rise)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("reply-suggestions-loading")
         } else {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: Space.xs) {
                 if let error = store.suggestionError(threadID: threadID, messageID: message.id) {
                     Text(error).font(TypeScale.tiny).foregroundStyle(Ink.ink3)
                 }
                 Button("生成回复建议") { store.generateReplySuggestions(threadID: threadID, messageID: message.id) }
                     .font(TypeScale.caption).foregroundStyle(Ink.ink2).buttonStyle(.pressFeedback).disabled(store.isGenerating)
-                    .padding(.vertical, 8)
+                    .padding(.vertical, Space.s)
             }
             .padding(.top, 6)
             .accessibilityElement(children: .contain)
@@ -3166,7 +3206,7 @@ struct MarkdownAnswer: View, Equatable {
             VStack(alignment: .leading, spacing: max(10, Personal.paragraphGap - 8)) {
                 ForEach(Array(items.enumerated()), id: \.offset) { itemIndex, item in
                     let lastItem = itemIndex == items.count - 1
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
                         EditorialListMarker(marker: item.marker)
                         MarkdownParagraph(text: item.text, marks: item.marks,
                                           inkKey: key.map { "\($0).\(itemIndex)" }, grows: tail && lastItem).equatable()
@@ -3186,7 +3226,7 @@ struct MarkdownAnswer: View, Equatable {
         case .table(let header, let rows, let alignments):
             MarkdownTableBlockView(header: header, rows: rows, alignments: alignments).equatable()
         case .divider:
-            Rectangle().fill(Ink.line).frame(height: 1).padding(.vertical, 4)
+            InkRule().padding(.vertical, Space.xs)
         case .code(let segment):
             MarkdownCodeBlockView(segment: segment).equatable()
         case .math(let formula):
@@ -3255,15 +3295,14 @@ private struct MarkdownTableBlockView: View, Equatable {
                     }
                 }
             }
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Ink.line, lineWidth: 1))
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
         }
     }
 }
 
 private struct MarkdownCodeBlockView: View, Equatable {
     let segment: String
+    @Namespace private var artifactZoom
     @State private var showArtifact = false
 
     nonisolated static func == (lhs: MarkdownCodeBlockView, rhs: MarkdownCodeBlockView) -> Bool {
@@ -3294,8 +3333,9 @@ private struct MarkdownCodeBlockView: View, Equatable {
                 ) {
                     showArtifact = true
                 }
+                .zoomSource("artifact", in: artifactZoom)
             } else {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: Space.s) {
                     HStack(spacing: 10) {
                         Text(parsed.language ?? "代码")
                             .font(.system(size: 12, weight: .medium))
@@ -3304,21 +3344,19 @@ private struct MarkdownCodeBlockView: View, Equatable {
                         CopyGlyphButton(label: "复制代码", size: 14, lineWidth: 1.32) { parsed.body }
                             .foregroundStyle(Ink.ink3)
                     }
-                    Rectangle().fill(Ink.line).frame(height: 0.5)
+                    Rectangle().fill(Ink.line).frame(height: SurfaceStyle.rule)
                     ScrollView(.horizontal) {
                         Text(MarkdownAnswer.highlightedCode(parsed.body, language: parsed.language))
-                            .font(.system(size: 13, design: .monospaced))
+                            .font(TypeScale.mono(13, relativeTo: .caption)).lineSpacing(Space.xs)
                             .textSelection(.enabled)
                     }
                 }
-                .padding(14)
-                .background(Ink.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(Ink.line, lineWidth: 0.8).allowsHitTesting(false))
+                .padding(Space.m)
+                .background(SurfaceStyle.block, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
             }
         }
         .sheet(isPresented: $showArtifact) {
-            ArtifactPreviewSheet(artifact: artifact)
+            ArtifactPreviewSheet(artifact: artifact).zoomDestination("artifact", in: artifactZoom)
         }
     }
 }
@@ -3331,7 +3369,7 @@ private struct MarkdownMathBlockView: View, Equatable {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: Space.s) {
             HStack {
                 Text("公式")
                     .font(.system(size: 12, weight: .medium))
@@ -3347,13 +3385,11 @@ private struct MarkdownMathBlockView: View, Equatable {
                     .foregroundStyle(Ink.ink)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 4)
+                    .padding(.vertical, Space.xs)
             }
         }
-        .padding(14)
-        .background(Ink.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-            .stroke(Ink.line, lineWidth: 0.8).allowsHitTesting(false))
+        .padding(Space.m)
+        .background(SurfaceStyle.block, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
     }
 }
 
@@ -3420,10 +3456,10 @@ struct TableCell: View {
             .chineseReading()
             .multilineTextAlignment(alignment == .center ? .center : alignment == .trailing ? .trailing : .leading)
             .frame(minWidth: 56, maxWidth: 240, alignment: frameAlignment)
-            .padding(.horizontal, 12).padding(.vertical, 9)
+            .padding(.horizontal, Space.m).padding(.vertical, 9)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: frameAlignment)
             .background(header ? Ink.raised : Color.clear)
-            .overlay(alignment: .bottom) { Rectangle().fill(Ink.line).frame(height: 0.5) }
+            .overlay(alignment: .bottom) { Rectangle().fill(Ink.line).frame(height: SurfaceStyle.rule) }
     }
 }
 
@@ -3532,21 +3568,21 @@ struct EditMessageView: View {
     @State private var text = ""
     var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: Space.l) {
                 Text(message.role == .user ? "保存会直接修改这条消息；重新发送会替换其后的内容。" : "直接修改当前回答，不新建对话。")
                     .font(TypeScale.caption).foregroundStyle(Ink.ink3)
                 TextEditor(text: $text).readingStyle().scrollContentBackground(.hidden)
-                    .padding(12).background(Ink.raised, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .padding(Space.m).background(Ink.raised, in: RoundedRectangle(cornerRadius: Radius.field, style: .continuous))
                     .accessibilityIdentifier("message-editor")
                 if message.role == .user {
                     Button {
                         if store.editMessage(message.id, text: text, resend: true) { dismiss() }
                     } label: {
-                        Text("保存并重新发送").frame(maxWidth: .infinity).padding(.vertical, 8)
+                        Text("保存并重新发送").frame(maxWidth: .infinity).padding(.vertical, Space.s)
                     }.buttonStyle(.inkPrimary)
                         .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-            }.padding(20).background(Ink.groupedBg.ignoresSafeArea())
+            }.padding(Space.roomy).background(Ink.groupedBg.ignoresSafeArea())
                 .navigationTitle(message.role == .user ? "编辑你的消息" : "编辑回答")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -3609,9 +3645,9 @@ private struct MessageDocumentCards: View {
                     let fullTitle = item.fileExtension.isEmpty ? item.name : "\(item.name).\(item.fileExtension)"
                     previewTarget = DocumentPreviewTarget(title: fullTitle, text: item.text)
                 } label: {
-                    HStack(spacing: 8) {
+                    HStack(spacing: Space.s) {
                         Image(systemName: "doc.text.fill")
-                            .font(.system(size: 14))
+                            .font(.system(size: SymbolSize.inline, weight: .regular))
                             .foregroundStyle(Ink.seal)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.fileExtension.isEmpty ? item.name : "\(item.name).\(item.fileExtension)")
@@ -3624,16 +3660,16 @@ private struct MessageDocumentCards: View {
                         }
                         Spacer(minLength: 4)
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: SymbolSize.accessory, weight: .regular))
                             .foregroundStyle(Ink.ink3)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
+                    .padding(.horizontal, Space.m)
+                    .padding(.vertical, Space.s)
                     .frame(maxWidth: 260, alignment: .leading)
-                    .background(Ink.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Ink.line, lineWidth: 1))
+                    .background(Ink.raised, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).stroke(Ink.line, lineWidth: SurfaceStyle.rule))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressFeedback)
             }
         }
         .sheet(item: $previewTarget) { target in
@@ -3655,7 +3691,7 @@ private struct DocumentPreviewSheet: View {
                     .foregroundStyle(Ink.ink)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(16)
+                    .padding(Space.l)
             }
             .background(Ink.paper)
             .navigationTitle(target.title)

@@ -7,17 +7,23 @@ import UIKit
 /// composer and the Home Indicator on iPhone Air (420×912pt) and all iPhones.
 @MainActor
 struct KeyboardChatLayout<Transcript: View, Composer: View>: UIViewControllerRepresentable {
+    let threadID: UUID?
+    let switchDirection: (UUID, UUID) -> CGFloat?
     let layoutSignature: Int
     let onBottomObstructionChange: (CGFloat) -> Void
     let transcript: Transcript
     let composer: Composer
 
     init(
+        threadID: UUID? = nil,
+        switchDirection: @escaping (UUID, UUID) -> CGFloat? = { _, _ in nil },
         layoutSignature: Int = 0,
         onBottomObstructionChange: @escaping (CGFloat) -> Void = { _ in },
         @ViewBuilder transcript: () -> Transcript,
         @ViewBuilder composer: () -> Composer
     ) {
+        self.threadID = threadID
+        self.switchDirection = switchDirection
         self.layoutSignature = layoutSignature
         self.onBottomObstructionChange = onBottomObstructionChange
         self.transcript = transcript()
@@ -35,6 +41,11 @@ struct KeyboardChatLayout<Transcript: View, Composer: View>: UIViewControllerRep
 
     func updateUIViewController(_ controller: Controller, context: Context) {
         controller.onBottomObstructionChange = onBottomObstructionChange
+        if controller.renderedThread != threadID {
+            let direction = controller.renderedThread.flatMap { old in threadID.flatMap { switchDirection(old, $0) } }
+            controller.renderedThread = threadID
+            controller.prepareSwap(direction: direction)
+        }
         controller.transcriptHost.rootView = transcript
         controller.composerHost.rootView = composer
         let width = controller.view.bounds.width
@@ -63,6 +74,9 @@ struct KeyboardChatLayout<Transcript: View, Composer: View>: UIViewControllerRep
         fileprivate var lastLayoutSignature: Int
         fileprivate var lastMeasuredWidth: CGFloat = -1
         fileprivate var lastComposerFitHeight: CGFloat = -1
+        fileprivate var renderedThread: UUID?
+        private var outgoing: UIView?
+        private var swapAnimator: UIViewPropertyAnimator?
         private var lastReportedObstruction: CGFloat = -1
         private var composerBottom: NSLayoutConstraint!
 
@@ -84,6 +98,7 @@ struct KeyboardChatLayout<Transcript: View, Composer: View>: UIViewControllerRep
             super.viewDidLoad()
             view.backgroundColor = .clear
             view.keyboardLayoutGuide.usesBottomSafeArea = true
+            NotificationCenter.default.addObserver(self, selector: #selector(clearSwap), name: UIApplication.willResignActiveNotification, object: nil)
             // Do not let either hosting controller apply keyboard/safe-area avoidance a
             // second time: explicit constraints + reported obstruction own vertical geometry.
             transcriptHost.safeAreaRegions = []
@@ -116,6 +131,42 @@ struct KeyboardChatLayout<Transcript: View, Composer: View>: UIViewControllerRep
         }
 
         deinit { NotificationCenter.default.removeObserver(self) }
+
+        fileprivate func prepareSwap(direction: CGFloat?) {
+            clearSwap()
+            guard let direction, viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive,
+                  let layer = transcriptHost.view.snapshotView(afterScreenUpdates: false) else { return }
+            layer.frame = transcriptHost.view.frame
+            layer.isUserInteractionEnabled = false
+            layer.accessibilityElementsHidden = true
+            view.insertSubview(layer, belowSubview: composerHost.view)
+            outgoing = layer
+            let shift = Motion.reduced ? 0 : direction * Motion.ThreadSwap.distance
+            transcriptHost.view.alpha = 0
+            transcriptHost.view.transform = CGAffineTransform(translationX: shift, y: 0)
+            let animator = UIViewPropertyAnimator(duration: Motion.ThreadSwap.duration, dampingRatio: Motion.ThreadSwap.damping) { [weak self, weak layer] in
+                layer?.alpha = 0
+                layer?.transform = CGAffineTransform(translationX: -shift, y: 0)
+                self?.transcriptHost.view.alpha = 1
+                self?.transcriptHost.view.transform = .identity
+            }
+            animator.isUserInteractionEnabled = true
+            animator.addCompletion { [weak self, weak layer] _ in
+                layer?.removeFromSuperview()
+                if self?.outgoing === layer { self?.outgoing = nil; self?.swapAnimator = nil }
+            }
+            swapAnimator = animator
+            animator.startAnimation()
+        }
+
+        @objc private func clearSwap() {
+            swapAnimator?.stopAnimation(true)
+            swapAnimator = nil
+            outgoing?.removeFromSuperview()
+            outgoing = nil
+            transcriptHost.view.alpha = 1
+            transcriptHost.view.transform = .identity
+        }
 
         @objc private func keyboardChanged() {
             view.setNeedsLayout()

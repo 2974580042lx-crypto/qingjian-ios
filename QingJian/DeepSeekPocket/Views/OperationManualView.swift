@@ -89,7 +89,7 @@ struct OperationManualView: View {
     }
 
     private func chapterRow(_ chapter: OperationManualChapter) -> some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .top, spacing: Space.m) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     Text(chapter.title)
@@ -205,7 +205,7 @@ struct OperationManualChapterEditor: View {
             }
 
             Section {
-                HStack(spacing: 12) {
+                HStack(spacing: Space.m) {
                     Button {
                         if let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines), !clip.isEmpty {
                             content = clip

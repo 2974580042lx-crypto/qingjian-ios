@@ -48,7 +48,7 @@ struct HistorySidebar: View {
                     if searching { searchFocused = true } else { search = ""; searchFocused = false }
                 } label: {
                     Image(systemName: searching ? "xmark" : "magnifyingglass")
-                        .font(.system(size: 15.5, weight: .regular))
+                        .font(.system(size: SymbolSize.inline, weight: .regular))
                         .foregroundStyle(Ink.ink2)
                         .contentTransition(.symbolEffect(.replace))
                         .frame(width: 40, height: 40)
@@ -60,13 +60,13 @@ struct HistorySidebar: View {
                 .accessibilityIdentifier(searching ? "关闭搜索" : "搜索对话")
             }
             .padding(.horizontal, 10)
-            .padding(.bottom, 16)
+            .padding(.bottom, Space.l)
             if searching {
-                TextField("搜索对话", text: $search).font(TypeScale.ui(16)).autocorrectionDisabled()
+                TextField("搜索对话", text: $search).font(TypeScale.body).autocorrectionDisabled()
                     .focused($searchFocused)
                     .padding(.horizontal, 14).frame(height: 40)
-                    .background(Ink.card, in: InkRounded(radius: 20))
-                    .overlay(InkRounded(radius: 20).stroke(Ink.line, lineWidth: 0.7))
+                    .background(Ink.card, in: InkRounded(radius: Radius.field))
+                    .overlay(InkRounded(radius: Radius.field).stroke(Ink.line, lineWidth: SurfaceStyle.rule))
                     .padding(.horizontal, 10)
                     .padding(.bottom, 10)
                     .transition(.move(edge: .top).combined(with: .opacity))
@@ -87,7 +87,7 @@ struct HistorySidebar: View {
                             .modifier(SidebarCascade(index: 2, shown: appeared))
                         let recent = store.recentThreads
                         if recent.isEmpty {
-                            Text("还没有对话").font(TypeScale.ui(15)).foregroundStyle(Ink.ink3)
+                            Text("还没有对话").font(TypeScale.note).foregroundStyle(Ink.ink3)
                                 .padding(.vertical, 10).padding(.horizontal, 10)
                         }
                         ForEach(Array(recent.prefix(Self.recentLimit).enumerated()), id: \.element.id) { index, thread in
@@ -100,12 +100,12 @@ struct HistorySidebar: View {
                         Button { openAllChats() } label: {
                             HStack(spacing: 5) {
                                 Text("查看全部")
-                                Image(systemName: "chevron.right").font(.system(size: 11.5, weight: .medium))
+                                Image(systemName: "chevron.right").font(.system(size: SymbolSize.accessory, weight: .regular))
                             }
-                            .font(TypeScale.ui(15, weight: .regular)).foregroundStyle(Ink.ink3)
+                            .font(TypeScale.note).foregroundStyle(Ink.ink3)
                             .padding(.vertical, 13).padding(.horizontal, 10).contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain).accessibilityIdentifier("sidebar-all-chats")
+                        .buttonStyle(.pressFeedback).accessibilityIdentifier("sidebar-all-chats")
                     }
                 }
             }
@@ -114,7 +114,7 @@ struct HistorySidebar: View {
             .contentMargins(.bottom, 108, for: .scrollIndicators)
             .overlay(alignment: .bottom) { footer }
         }
-        .padding(.horizontal, 12).padding(.top, 16)
+        .padding(.horizontal, Space.m).padding(.top, Space.l)
         .foregroundStyle(Ink.ink)
         .onAppear { withMotion(Motion.snappy) { appeared = true } }
         .alert("重命名对话", isPresented: Binding(get: { renameID != nil }, set: { if !$0 { renameID = nil } })) {
@@ -137,7 +137,7 @@ struct HistorySidebar: View {
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                 openSettings()
             } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: Space.s) {
                     ProfileAvatar(image: profile.avatar, size: 38, initial: profile.name.first.map(String.init))
                     VStack(alignment: .leading, spacing: 1.5) {
                         if let balance = store.balanceText {
@@ -161,13 +161,13 @@ struct HistorySidebar: View {
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressFeedback)
             .accessibilityLabel("个人资料与设置")
             .accessibilityIdentifier("sidebar-profile")
             Spacer(minLength: 6)
             Button { store.createNewChat(); finish() } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: "plus").font(.system(size: 14, weight: .semibold))
+                    Image(systemName: "plus").font(.system(size: SymbolSize.inline, weight: .regular))
                     Text("新建会话")
                 }
                 .fixedSize(horizontal: true, vertical: false)
@@ -195,20 +195,20 @@ struct HistorySidebar: View {
     }
 
     private func groupLabel(_ title: String) -> some View {
-        Text(title).font(TypeScale.ui(13.5, weight: .regular)).foregroundStyle(Ink.ink3)
-            .padding(.top, 20).padding(.bottom, 8).padding(.horizontal, 10)
+        Text(title).font(TypeScale.caption).foregroundStyle(Ink.ink3)
+            .padding(.top, Space.roomy).padding(.bottom, Space.s).padding(.horizontal, 10)
     }
 
     private func navRow(_ title: String, symbol: String, identifier: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 13) {
                 ClaudeIconBadge(systemName: symbol, color: Ink.ink, size: 18, weight: .light)
-                Text(title).font(TypeScale.ui(16.5, weight: .regular))
+                Text(title).font(TypeScale.body)
             }
             .foregroundStyle(Ink.ink).padding(.vertical, 11.5).padding(.horizontal, 10)
             .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).accessibilityIdentifier(identifier)
+        .buttonStyle(.pressFeedback).accessibilityIdentifier(identifier)
     }
 
     // A pinned project: tap to fold its conversations out underneath, like a drawer.
@@ -225,32 +225,32 @@ struct HistorySidebar: View {
         } label: {
             HStack(spacing: 13) {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.ink3)
+                    .font(.system(size: SymbolSize.accessory, weight: .regular)).foregroundStyle(Ink.ink3)
                     .rotationEffect(.degrees(open ? 90 : 0))
                     .frame(width: 24)
-                Text(project.name).font(TypeScale.ui(16.5, weight: .regular)).lineLimit(1)
+                Text(project.name).font(TypeScale.body).lineLimit(1)
                 Spacer(minLength: 8)
-                if project.isLocked { Image(systemName: "lock").font(.system(size: 12, weight: .regular)).foregroundStyle(Ink.ink3) }
+                if project.isLocked { Image(systemName: "lock").font(.system(size: SymbolSize.accessory, weight: .regular)).foregroundStyle(Ink.ink3) }
             }
             .foregroundStyle(Ink.ink).padding(.vertical, 11.5).padding(.horizontal, 10)
             .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressFeedback)
         .accessibilityIdentifier("sidebar-pinned-project")
         .accessibilityValue(open ? "展开" : "收起")
         if open {
             let members = store.threads(in: project.id)
             if members.isEmpty {
-                Text("还没有对话").font(TypeScale.ui(14.5)).foregroundStyle(Ink.ink3)
-                    .padding(.leading, 47).padding(.vertical, 8)
+                Text("还没有对话").font(TypeScale.note).foregroundStyle(Ink.ink3)
+                    .padding(.leading, 47).padding(.vertical, Space.s)
             }
             ForEach(members) { row($0, showProject: false).padding(.leading, 18).transition(.opacity.combined(with: .move(edge: .top))) }
             Button { store.createThread(in: project.id); finish() } label: {
-                Label("在此项目新建会话", systemImage: "plus").font(TypeScale.ui(14.5)).foregroundStyle(Ink.ink3)
+                Label("在此项目新建会话", systemImage: "plus").font(TypeScale.note).foregroundStyle(Ink.ink3)
                     .padding(.leading, 47).padding(.vertical, 10)
                     .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressFeedback)
         }
     }
 
@@ -259,13 +259,13 @@ struct HistorySidebar: View {
         return Button { store.select(thread.id); finish() } label: {
             HStack(spacing: 13) {
                 Image(systemName: thread.isPinned == true ? "pin" : "message")
-                    .font(.system(size: 17, weight: .light))
+                    .font(.system(size: SymbolSize.inline, weight: .regular))
                     .foregroundStyle(Ink.ink)
                     .contentTransition(.symbolEffect(.replace))
                     .frame(width: 24)
                     .accessibilityHidden(true)
                 Text(thread.title)
-                    .font(TypeScale.ui(16.5, weight: .regular))
+                    .font(TypeScale.body)
                     .lineLimit(1)
                     .foregroundStyle(Ink.ink)
                 Spacer(minLength: 8)
@@ -279,8 +279,8 @@ struct HistorySidebar: View {
             .padding(.vertical, 11.5)
             .padding(.horizontal, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(active ? Ink.raised : Color.clear, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background(active ? Ink.raised : Color.clear, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
         }
         .buttonStyle(SidebarRowStyle())
         .accessibilityIdentifier("history-thread-row")
@@ -317,9 +317,9 @@ private struct SidebarCascade: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func body(content: Content) -> some View {
         content
-            .opacity(shown ? 1 : 0)
-            .offset(x: shown || reduceMotion ? 0 : -14)
-            .animation(reduceMotion ? Motion.fade : Motion.staggered(index, base: Motion.snappy, cap: 14), value: shown)
+            .opacity(shown || index >= Motion.staggerLimit ? 1 : 0)
+            .offset(x: shown || reduceMotion || index >= Motion.staggerLimit ? 0 : -14)
+            .animation(reduceMotion ? Motion.fade : Motion.staggered(index, base: Motion.snappy), value: shown)
     }
 }
 
@@ -328,7 +328,7 @@ private struct SidebarRowStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .background(configuration.isPressed ? Ink.raised.opacity(0.7) : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
             .scaleEffect(configuration.isPressed ? 0.985 : 1)
             .animation(configuration.isPressed ? Motion.pressDown : Motion.pressUp, value: configuration.isPressed)
     }
@@ -393,7 +393,7 @@ struct ConversationVersionsSheet: View {
                                             selectionError = "暂时无法切换到这个版本，请稍后再试。"
                                         }
                                     } label: {
-                                        VStack(spacing: 4) {
+                                        VStack(spacing: Space.xs) {
                                             ZStack {
                                                 Circle()
                                                     .fill(isCurrent ? Ink.seal : Ink.paper)
@@ -412,10 +412,10 @@ struct ConversationVersionsSheet: View {
                                                 .font(.system(size: 10, design: .monospaced))
                                                 .foregroundStyle(Ink.ink3)
                                         }
-                                        .padding(.horizontal, 8)
+                                        .padding(.horizontal, Space.s)
                                         .padding(.vertical, 6)
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(.pressFeedback)
                                     if index < current.count - 1 {
                                         Rectangle()
                                             .fill(Ink.seal.opacity(0.35))
@@ -425,7 +425,7 @@ struct ConversationVersionsSheet: View {
                                 }
                             }
                         }
-                        .padding(.vertical, 4)
+                        .padding(.vertical, Space.xs)
                     }
                 }
                 if current.count == 1 {
@@ -457,7 +457,7 @@ struct ConversationVersionsSheet: View {
         let isCurrent = version.id == store.activeThreadID
         let isExpanded = expanded.contains(version.id)
         let answer = version.messages.last { $0.role == .assistant }
-        return VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: Space.m) {
             HStack(alignment: .firstTextBaseline) {
                 Text("版本 \(number)").font(TypeScale.serif(18).weight(.semibold))
                 Spacer()

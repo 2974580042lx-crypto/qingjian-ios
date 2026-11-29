@@ -29,10 +29,10 @@ struct QuotedReplyCard: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(Ink.raised.opacity(0.85), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(Ink.raised.opacity(0.85), in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Ink.line.opacity(0.55), lineWidth: 0.6)
+            RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+                .stroke(Ink.line.opacity(0.55), lineWidth: SurfaceStyle.rule)
         )
         .frame(maxWidth: 265, alignment: alignTrailing ? .trailing : .leading)
     }

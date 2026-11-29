@@ -181,6 +181,7 @@ struct ComicEpubJob: Sendable {
     let order: ComicOrder
     let root: URL
     let report: @Sendable (String) async -> Void
+    var progress: (@Sendable (String, Double) async -> Void)? = nil
 
     func run() async throws -> FileToolResult {
         guard let series = WebtoonSite.series(from: order.url) else { throw ComicError.unsupported }
@@ -262,7 +263,11 @@ struct ComicEpubJob: Sendable {
             let files = try await Self.fetchPages(pages, into: folder, session: session) { done in
                 guard Date().timeIntervalSince(lastReport) > 0.4 else { return }
                 lastReport = Date()
-                await report("下载漫画《\(comicTitle)》· 第 \(position + 1)/\(wanted.count) 话 · \(done)/\(pages.count) 张 · \(SermoFiles.sizeText(bytes))")
+                let title = "下载漫画《\(comicTitle)》· 第 \(position + 1)/\(wanted.count) 话 · \(done)/\(pages.count) 张 · \(SermoFiles.sizeText(bytes))"
+                if let progress {
+                    let episodes = Double(position) + Double(done) / Double(pages.count)
+                    await progress(title, episodes / Double(wanted.count))
+                } else { await report(title) }
             }
             let missing = pages.count - files.count
             let added = try writer.addChapter(title: title, pictures: files)

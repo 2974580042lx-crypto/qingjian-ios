@@ -55,7 +55,7 @@ struct ProjectsView: View {
             List {
                 if store.projects.isEmpty {
                     Text("项目有自己的指令、资料和默认模型。项目里的对话只在项目中出现，不会进侧栏的「最近」。")
-                        .font(TypeScale.ui(14.5)).foregroundStyle(Ink.ink3)
+                        .font(TypeScale.note).foregroundStyle(Ink.ink3)
                         .listRowBackground(Ink.paper)
                         .listRowSeparator(.hidden)
                 } else {
@@ -69,17 +69,17 @@ struct ProjectsView: View {
                                     weight: .regular
                                 )
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(project.name).font(TypeScale.ui(16.5, weight: .regular)).foregroundStyle(Ink.ink)
+                                    Text(project.name).font(TypeScale.body).foregroundStyle(Ink.ink)
                                     Text(project.isLocked && store.isLocked(project.id) ? "已上锁" : "\(store.threads(in: project.id).count) 个对话")
-                                        .font(TypeScale.ui(13)).foregroundStyle(Ink.ink3)
+                                        .font(TypeScale.caption).foregroundStyle(Ink.ink3)
                                 }
                                 Spacer()
-                                Image(systemName: "chevron.right").font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.ink3.opacity(0.6))
+                                Image(systemName: "chevron.right").font(.system(size: SymbolSize.accessory, weight: .regular)).foregroundStyle(Ink.ink3.opacity(0.6))
                             }
-                            .padding(.vertical, 8)
+                            .padding(.vertical, Space.s)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.pressFeedback)
                         .listRowBackground(Ink.paper)
                         .listRowSeparatorTint(Ink.line.opacity(0.6))
                         .accessibilityIdentifier("project-row")
@@ -100,7 +100,7 @@ struct ProjectsView: View {
                         Button("恢复学习项目", systemImage: "arrow.uturn.backward") {
                             archivedStudy = store.archivedStudyProjects(); restoringStudy = true
                         }
-                    } label: { Image(systemName: "plus").font(.system(size: 15, weight: .regular)) }
+                    } label: { Image(systemName: "plus").font(.system(size: SymbolSize.inline, weight: .regular)) }
                     .accessibilityLabel("新建项目")
                 }
             }
@@ -121,7 +121,7 @@ struct ProjectsView: View {
                             if archivedStudy.isEmpty { Text("没有可恢复的学习项目").foregroundStyle(Ink.ink3) }
                             ForEach(archivedStudy) { item in
                                 Button { if store.restoreStudyProject(item) { restoringStudy = false } } label: {
-                                    VStack(alignment: .leading, spacing: 4) {
+                                    VStack(alignment: .leading, spacing: Space.xs) {
                                         Text(item.project.name).foregroundStyle(Ink.ink)
                                         Text("恢复项目指令、学习记录和仍保留的对话归属").font(TypeScale.caption).foregroundStyle(Ink.ink3)
                                     }
@@ -169,6 +169,7 @@ struct ProjectsView: View {
 // bottom-right floating "+ 新建会话" pill.
 @MainActor
 struct ProjectPageView: View {
+    @Namespace private var deliverableZoom
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
     let projectID: UUID
@@ -191,7 +192,7 @@ struct ProjectPageView: View {
         let hasInstructions = !(project?.instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         List {
             // 1. Three lightweight outlined horizontal capsules (1:1 Claude iOS)
-            HStack(spacing: 8) {
+            HStack(spacing: Space.s) {
                 Button { showingFiles = true } label: {
                     claudeOutlineCapsule(totalFileCount == 0 ? "添加文件" : "文件 · \(totalFileCount)")
                 }
@@ -207,7 +208,7 @@ struct ProjectPageView: View {
                 }
                 .accessibilityIdentifier("project-memory")
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressFeedback)
             .listRowBackground(Ink.paper)
             .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
             .listRowSeparator(.hidden)
@@ -225,7 +226,7 @@ struct ProjectPageView: View {
                             Text(item.word.word)
                                 .font(.system(size: 12, weight: .medium, design: .monospaced))
                                 .foregroundStyle(Ink.ink2)
-                                .padding(.horizontal, 8)
+                                .padding(.horizontal, Space.s)
                                 .padding(.vertical, 3)
                                 .background(Ink.raised, in: Capsule())
                         }
@@ -250,23 +251,23 @@ struct ProjectPageView: View {
                     }
                     if projectDeliverables.count > 3 {
                         Button { showingWorkspace = true } label: {
-                            HStack(spacing: 4) {
+                            HStack(spacing: Space.xs) {
                                 Text("查看全部 \(projectDeliverables.count) 份成果")
                                     .font(TypeScale.caption)
                                 Image(systemName: "chevron.right")
-                                    .font(.system(size: 10, weight: .medium))
+                                    .font(.system(size: SymbolSize.accessory, weight: .regular))
                             }
                             .foregroundStyle(Ink.ink3)
-                            .padding(.vertical, 4)
+                            .padding(.vertical, Space.xs)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.pressFeedback)
                         .listRowBackground(Ink.paper)
                         .listRowInsets(EdgeInsets(top: 2, leading: 18, bottom: 6, trailing: 16))
                         .listRowSeparator(.hidden)
                     }
                 } header: {
                     Text("项目成果")
-                        .font(TypeScale.ui(13.5))
+                        .font(TypeScale.caption)
                         .foregroundStyle(Ink.ink3)
                         .textCase(nil)
                 }
@@ -276,7 +277,7 @@ struct ProjectPageView: View {
             if threads.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "bubble.left")
-                        .font(.system(size: 20, weight: .light))
+                        .font(.system(size: SymbolSize.toolbar, weight: .regular))
                         .foregroundStyle(Ink.ink2)
                         .frame(width: 48, height: 48)
                         .background(Ink.raised, in: Circle())
@@ -284,7 +285,7 @@ struct ProjectPageView: View {
                         .font(TypeScale.ui(15.5, weight: .medium))
                         .foregroundStyle(Ink.ink)
                     Text("此项目中的会话将显示在这里。")
-                        .font(TypeScale.ui(13.5))
+                        .font(TypeScale.caption)
                         .foregroundStyle(Ink.ink3)
                 }
                 .frame(maxWidth: .infinity)
@@ -297,7 +298,7 @@ struct ProjectPageView: View {
                         Button { store.select(thread.id); opened() } label: {
                             HStack(alignment: .top, spacing: 14) {
                                 Image(systemName: "bubble.left")
-                                    .font(.system(size: 18, weight: .light))
+                                    .font(.system(size: SymbolSize.toolbar, weight: .regular))
                                     .foregroundStyle(Ink.ink2)
                                     .padding(.top, 2)
                                 VStack(alignment: .leading, spacing: 3) {
@@ -311,11 +312,11 @@ struct ProjectPageView: View {
                                 }
                                 Spacer(minLength: 0)
                             }
-                            .padding(.vertical, 8)
+                            .padding(.vertical, Space.s)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.pressFeedback)
                         .listRowBackground(Ink.paper)
                         .listRowInsets(EdgeInsets(top: 2, leading: 18, bottom: 2, trailing: 18))
                         .listRowSeparator(.hidden)
@@ -326,7 +327,7 @@ struct ProjectPageView: View {
                     }
                 } header: {
                     Text("最近")
-                        .font(TypeScale.ui(13.5))
+                        .font(TypeScale.caption)
                         .foregroundStyle(Ink.ink3)
                         .textCase(nil)
                 }
@@ -339,12 +340,12 @@ struct ProjectPageView: View {
         .overlay(alignment: .bottomTrailing) {
             Button { store.createThread(in: projectID); opened() } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: "plus").font(.system(size: 13.5, weight: .medium))
+                    Image(systemName: "plus").font(.system(size: SymbolSize.inline, weight: .regular))
                     Text("新建会话")
                 }
             }
             .buttonStyle(.claudeSecondaryPill)
-            .padding(.trailing, 20).padding(.bottom, 14)
+            .padding(.trailing, Space.roomy).padding(.bottom, 14)
             .accessibilityIdentifier("project-new-chat")
         }
         .navigationTitle(project?.name ?? "项目")
@@ -381,9 +382,11 @@ struct ProjectPageView: View {
         .sheet(isPresented: $adjusting) {
             ProjectDesignerView(projectID: projectID).environmentObject(store)
         }
+        .environment(\.chatZoomSpace, deliverableZoom)
         .sheet(item: $selectedDeliverable) { item in
             DeliverableDetailSheet(deliverable: item)
                 .environmentObject(store)
+                .zoomDestination(ChatZoomSource.deliverable(item.id), in: deliverableZoom)
         }
         .confirmationDialog("删除「\(project?.name ?? "")」？", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("删除项目，对话移回「最近」") { store.deleteProject(projectID, keepConversations: true); dismiss() }
@@ -433,7 +436,7 @@ struct ProjectPageView: View {
             .frame(maxWidth: .infinity)
             .frame(height: 44)
             .background(Ink.paper, in: Capsule())
-            .overlay(Capsule().stroke(Ink.line, lineWidth: 0.9))
+            .overlay(Capsule().stroke(Ink.line, lineWidth: SurfaceStyle.rule))
             .contentShape(Capsule())
     }
 
@@ -600,7 +603,7 @@ struct ProjectFilesView: View {
                                 Image(systemName: "chevron.right").font(TypeScale.tiny).foregroundStyle(Ink.ink3)
                             }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.pressFeedback)
                     }
                     .onDelete { offsets in
                         let targets = offsets.map { visibleLibraryDocuments[$0] }
@@ -637,8 +640,8 @@ struct ProjectFilesView: View {
                 ForEach(visibleDocuments) { document in
                     HStack(spacing: 14) {
                         Button { editingDocument = document } label: {
-                            HStack(spacing: 8) {
-                                VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: Space.s) {
+                                VStack(alignment: .leading, spacing: Space.xs) {
                                     Text(document.name).foregroundStyle(Ink.ink).lineLimit(1)
                                     Text("\(document.text.count.formatted()) 字 · 点开查看与编辑")
                                         .font(TypeScale.tiny).foregroundStyle(Ink.ink3)
@@ -646,7 +649,7 @@ struct ProjectFilesView: View {
                                 Spacer(minLength: 0)
                                 Image(systemName: "chevron.right").font(TypeScale.tiny).foregroundStyle(Ink.ink3)
                             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                        }.buttonStyle(.plain)
+                        }.buttonStyle(.pressFeedback)
                         Toggle("提问时引用", isOn: Binding(get: { document.isIncluded }, set: { value in
                             updateDocuments { documents in
                                 if let i = documents.firstIndex(where: { $0.id == document.id }) { documents[i].isIncluded = value }
@@ -679,7 +682,7 @@ struct ProjectFilesView: View {
             }
             if importing {
                 Section {
-                    HStack(spacing: 12) { ProgressView(); Text(importProgress).font(TypeScale.label).lineLimit(2) }
+                    HStack(spacing: Space.m) { ProgressView(); Text(importProgress).font(TypeScale.label).lineLimit(2) }
                     Button("取消剩余导入", role: .cancel) { importTask?.cancel() }
                 } footer: { Text("文件逐份读取并保存；取消时已导入的资料会保留。") }
             }
@@ -703,12 +706,12 @@ struct ProjectFilesView: View {
             NavigationStack {
                 ScrollView {
                     Text(item.content.isEmpty ? "（暂无内容）" : item.content)
-                        .font(TypeScale.ui(14.5))
+                        .font(TypeScale.note)
                         .foregroundStyle(Ink.ink)
                         .lineSpacing(5)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(16)
+                        .padding(Space.l)
                 }
                 .background(Ink.paper.ignoresSafeArea())
                 .navigationTitle(item.title)
@@ -1063,19 +1066,19 @@ struct ProjectInstructionsView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: Space.m) {
                     ZStack(alignment: .topLeading) {
                         TextEditor(text: $text)
-                            .font(TypeScale.ui(15.5))
+                            .font(TypeScale.note)
                             .foregroundStyle(Ink.ink)
                             .scrollContentBackground(.hidden)
                             .focused($isFocused)
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, Space.m)
                             .padding(.vertical, 10)
                             .accessibilityIdentifier("project-instructions")
                         if text.isEmpty {
                             Text("使用专业的语气、使用简洁易懂的措辞、您是某领域专家等。")
-                                .font(TypeScale.ui(15.5))
+                                .font(TypeScale.note)
                                 .foregroundStyle(Ink.ink3.opacity(0.85))
                                 .padding(.horizontal, 17)
                                 .padding(.vertical, 18)
@@ -1083,9 +1086,9 @@ struct ProjectInstructionsView: View {
                         }
                     }
                     .frame(minHeight: 168, maxHeight: 280)
-                    .background(Ink.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .background(Ink.card, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
                             .stroke(Ink.line, lineWidth: 0.85)
                     )
 
@@ -1099,11 +1102,11 @@ struct ProjectInstructionsView: View {
                             .foregroundStyle(text.count > 20_000 ? Color.red : Ink.ink3)
                             .monospacedDigit()
                     }
-                    .padding(.horizontal, 4)
+                    .padding(.horizontal, Space.xs)
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 14)
-                .padding(.bottom, 24)
+                .padding(.bottom, Space.xl)
             }
             .scrollDismissesKeyboard(.interactively)
             .background(Ink.paper.ignoresSafeArea())
@@ -1120,7 +1123,7 @@ struct ProjectInstructionsView: View {
                         if store.updateProject(project) { dismiss() }
                     } label: {
                         Image(systemName: "checkmark")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(size: SymbolSize.inline, weight: .regular))
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Ink.solid)
@@ -1176,7 +1179,7 @@ struct AllChatsView: View {
                             rowLabel(thread).tag(thread.id)
                         } else {
                             Button { store.select(thread.id); opened() } label: { rowLabel(thread) }
-                                .buttonStyle(.plain).tag(thread.id)
+                                .buttonStyle(.pressFeedback).tag(thread.id)
                         }
                     }
                     .listRowBackground(Ink.paper)
@@ -1195,13 +1198,13 @@ struct AllChatsView: View {
                         opened()
                     } label: {
                         HStack(spacing: 6) {
-                            Image(systemName: "plus").font(.system(size: 14, weight: .semibold))
+                            Image(systemName: "plus").font(.system(size: SymbolSize.inline, weight: .regular))
                             Text("新建会话")
                         }
                     }
                     .buttonStyle(.claudeSecondaryPill)
-                    .padding(.trailing, 20)
-                    .padding(.bottom, 16)
+                    .padding(.trailing, Space.roomy)
+                    .padding(.bottom, Space.l)
                     .accessibilityIdentifier("all-chats-new-chat")
                 }
             }
@@ -1257,14 +1260,14 @@ struct AllChatsView: View {
     private func rowLabel(_ thread: ChatThread) -> some View {
         HStack(alignment: .top, spacing: 14) {
             Image(systemName: thread.isPinned == true ? "pin" : "message")
-                .font(.system(size: 17.5, weight: .regular))
+                .font(.system(size: SymbolSize.toolbar, weight: .regular))
                 .foregroundStyle(Ink.ink2)
                 .frame(width: 24, height: 24, alignment: .center)
                 .padding(.top, 1)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3.5) {
                 Text(thread.title)
-                    .font(TypeScale.ui(16.5, weight: .regular))
+                    .font(TypeScale.body)
                     .foregroundStyle(Ink.ink)
                     .lineLimit(1)
                 HStack(spacing: 6) {
@@ -1274,7 +1277,7 @@ struct AllChatsView: View {
                     }
                     Text(Self.relativeDateFormatter.localizedString(for: thread.updatedAt, relativeTo: Date()))
                 }
-                .font(TypeScale.ui(13))
+                .font(TypeScale.caption)
                 .foregroundStyle(Ink.ink3)
             }
         }
@@ -1319,7 +1322,7 @@ struct ProjectDesignerView: View {
                     }
                     if draft != nil { previewSection }
                 }
-                .padding(20)
+                .padding(Space.roomy)
             }
             .scrollDismissesKeyboard(.interactively)
             .background(Ink.groupedBg.ignoresSafeArea())
@@ -1344,23 +1347,23 @@ struct ProjectDesignerView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(prompt).font(TypeScale.caption).foregroundStyle(Ink.ink3)
             TextEditor(text: $wish)
-                .font(TypeScale.ui(15.5)).scrollContentBackground(.hidden)
+                .font(TypeScale.note).scrollContentBackground(.hidden)
                 .frame(minHeight: 96)
-                .padding(12).background(Ink.card, in: InkRounded(radius: 16))
-                .overlay(InkRounded(radius: 16).stroke(Ink.line, lineWidth: 0.7))
+                .padding(Space.m).background(Ink.card, in: InkRounded(radius: Radius.card))
+                .overlay(InkRounded(radius: Radius.card).stroke(Ink.line, lineWidth: SurfaceStyle.rule))
                 .accessibilityIdentifier("project-designer-wish")
             Button { generate() } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: Space.s) {
                     if working { ProgressView() } else { Image(systemName: "sparkles") }
                     Text(working ? "正在生成…" : buttonTitle)
                 }
                 .font(TypeScale.ui(15.5, weight: .semibold))
                 .frame(maxWidth: .infinity).frame(height: 44)
                 .background(Ink.card, in: InkCapsule())
-                .overlay(InkCapsule().stroke(Ink.line, lineWidth: 0.8))
+                .overlay(InkCapsule().stroke(Ink.line, lineWidth: SurfaceStyle.rule))
                 .contentShape(Capsule())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressFeedback)
             .disabled(working || wish.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .accessibilityIdentifier("project-designer-generate")
         }
@@ -1385,9 +1388,9 @@ struct ProjectDesignerView: View {
                 }
                 field("名称") {
                     TextField("项目名称", text: binding.name).font(TypeScale.serif(17))
-                        .padding(12).background(Ink.raised, in: InkRounded(radius: 16))
+                        .padding(Space.m).background(Ink.raised, in: InkRounded(radius: Radius.card))
                 }
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: Space.xs) {
                     if store.canUsePureRoleplay(projectID.flatMap { store.project($0) }) {
                         Toggle("纯角色扮演模式", isOn: binding.pureRoleplay)
                         Toggle("跨对话备忘", isOn: binding.autoMemory)
@@ -1402,7 +1405,7 @@ struct ProjectDesignerView: View {
                     TextEditor(text: binding.instructions)
                         .font(TypeScale.serif(15)).scrollContentBackground(.hidden)
                         .frame(minHeight: 280)
-                        .padding(12).background(Ink.raised, in: InkRounded(radius: 16))
+                        .padding(Space.m).background(Ink.raised, in: InkRounded(radius: Radius.card))
                         .accessibilityIdentifier("project-designer-instructions")
                 }
                 if !adjusting {
@@ -1410,7 +1413,7 @@ struct ProjectDesignerView: View {
                         TextEditor(text: binding.memory)
                             .font(TypeScale.serif(15)).scrollContentBackground(.hidden)
                             .frame(minHeight: 100)
-                            .padding(12).background(Ink.raised, in: InkRounded(radius: 16))
+                            .padding(Space.m).background(Ink.raised, in: InkRounded(radius: Radius.card))
                     }
                 } else {
                     Text("项目记忆和资料不会被修改。").font(TypeScale.tiny).foregroundStyle(Ink.ink3)

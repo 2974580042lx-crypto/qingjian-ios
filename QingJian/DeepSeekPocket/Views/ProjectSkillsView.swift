@@ -14,12 +14,12 @@ struct ProjectSkillsView: View {
         List {
             if skills.isEmpty {
                 Section {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: Space.s) {
                         Text("还没有固定做法")
                             .font(TypeScale.ui(16, weight: .medium))
                             .foregroundStyle(Ink.ink)
                         Text("把常做的事写成一套做法，比如「周报：按 本周完成 / 下周计划 / 风险 三段写，每段不超过五条」。聊到相关的事时会自动用上，也可以在输入框打「/周报」直接调用。")
-                            .font(TypeScale.ui(14))
+                            .font(TypeScale.note)
                             .foregroundStyle(Ink.ink3)
                             .lineSpacing(3)
                     }
@@ -35,7 +35,7 @@ struct ProjectSkillsView: View {
                                     .font(.system(size: 15, weight: .medium, design: .monospaced))
                                     .foregroundStyle(Ink.ink)
                                 Text(skill.whenToUse.isEmpty ? String(skill.body.prefix(60)) : skill.whenToUse)
-                                    .font(TypeScale.ui(13))
+                                    .font(TypeScale.caption)
                                     .foregroundStyle(Ink.ink3)
                                     .lineLimit(2)
                             }
@@ -43,7 +43,7 @@ struct ProjectSkillsView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.pressFeedback)
                         .swipeActions {
                             Button("删除", role: .destructive) { store.deleteSkill(skill.id, in: projectID) }
                         }
@@ -124,7 +124,7 @@ struct ProjectSkillEditor: View {
                 Section {
                     TextEditor(text: $bodyText)
                         .frame(minHeight: 200)
-                        .font(TypeScale.ui(15))
+                        .font(TypeScale.note)
                 } header: { Text("做法") } footer: {
                     Text("写清楚步骤、格式和注意事项。用上的那一次才会带上全文。\(bodyText.count.formatted()) / \(ProjectSkill.bodyLimit.formatted()) 字")
                 }

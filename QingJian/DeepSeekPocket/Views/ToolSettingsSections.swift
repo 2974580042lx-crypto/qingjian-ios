@@ -147,7 +147,7 @@ struct DriveFullBackupSection: View {
             }
             if let err = backup.issue ?? backup.state.lastError, !err.isEmpty {
                 Text(err)
-                    .font(TypeScale.ui(13))
+                    .font(TypeScale.caption)
                     .foregroundStyle(Ink.seal)
             }
         } header: {
@@ -177,7 +177,7 @@ struct DriveBackupHistoryView: View {
             } else if backup.files.isEmpty {
                 Section {
                     Text("当前云盘 /Sermo Backups/ 目录下还没有完整备份记录。返回上一页点击「立即备份到 Google 云盘」即可生成第一份。")
-                        .font(TypeScale.ui(14))
+                        .font(TypeScale.note)
                         .foregroundStyle(Ink.ink3)
                         .padding(.vertical, 6)
                 }
@@ -203,10 +203,10 @@ struct DriveBackupHistoryView: View {
                                     Text("部分超额图省略").foregroundStyle(Ink.seal)
                                 }
                             }
-                            .font(TypeScale.ui(12.5))
+                            .font(TypeScale.caption)
                             .foregroundStyle(Ink.ink3)
 
-                            HStack(spacing: 16) {
+                            HStack(spacing: Space.l) {
                                 Button {
                                     backup.prepareCloudRestore(item)
                                 } label: {
@@ -214,7 +214,7 @@ struct DriveBackupHistoryView: View {
                                         .font(TypeScale.ui(13.5, weight: .medium))
                                         .foregroundStyle(Ink.seal)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.pressFeedback)
                                 .disabled(backup.busy || !store.canRestoreStudyBackup)
 
                                 Spacer()
@@ -223,15 +223,15 @@ struct DriveBackupHistoryView: View {
                                     confirmTrashTarget = item
                                 } label: {
                                     Text("移入云盘回收站")
-                                        .font(TypeScale.ui(13))
+                                        .font(TypeScale.caption)
                                         .foregroundStyle(Ink.ink3)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.pressFeedback)
                                 .disabled(backup.busy)
                             }
                             .padding(.top, 2)
                         }
-                        .padding(.vertical, 4)
+                        .padding(.vertical, Space.xs)
                     }
                 } header: {
                     Text("全部历史版本（默认永久保留，共 \(backup.files.count) 份）")
@@ -243,7 +243,7 @@ struct DriveBackupHistoryView: View {
 
             if let err = backup.issue, !err.isEmpty {
                 Section {
-                    Text(err).font(TypeScale.ui(13)).foregroundStyle(Ink.seal)
+                    Text(err).font(TypeScale.caption).foregroundStyle(Ink.seal)
                 }
                 .claudeCardRow()
             }

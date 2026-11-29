@@ -12,6 +12,7 @@ enum ThinkingSteps {
 
 // Holds no store, so finished messages do not redraw while another answer streams.
 struct ThinkingRow: View {
+    @Environment(\.chatZoomSpace) private var zoomSpace
     let message: ChatMessage
     let open: () -> Void
     private var live: Bool { message.state == .streaming && message.content.isEmpty }
@@ -25,7 +26,8 @@ struct ThinkingRow: View {
         Button(action: open) {
             HStack(spacing: 7) {
                 // The flower breathes while it thinks, and slows to rest, grey, when it is done.
-                ThinkingMark(live: live, size: 14, tint: live ? Ink.seal : Ink.ink3.opacity(0.8))
+                ThinkingMark(live: live, size: Motion.Flower.working, tint: live ? Ink.seal : Ink.ink3.opacity(0.8))
+                    .modifier(FlowerLanding(id: message.id))
                 if live {
                     line(head: snippet.isEmpty ? "正在思考…" : snippet)
                         .lineLimit(1)
@@ -37,7 +39,7 @@ struct ThinkingRow: View {
                         .transition(.opacity)
                 }
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .light))
+                    .font(.system(size: SymbolSize.accessory, weight: .regular))
                     .foregroundStyle(Ink.ink3.opacity(0.75))
             }
             .font(.system(size: 13.5, weight: .regular))
@@ -46,6 +48,7 @@ struct ThinkingRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.pressFeedback)
+        .zoomSource(ChatZoomSource.thinking(message.id), in: zoomSpace)
         .animation(Motion.fade.motionSafe, value: live)
         .accessibilityLabel(live ? "正在思考，打开思考过程" : "打开思考过程")
         .accessibilityIdentifier("thinking-row")
@@ -70,20 +73,22 @@ struct ThinkingMark: View {
     var blooms = false
     var tint: Color = Ink.seal
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.motionLowPower) private var lowPower
+    @Environment(\.scenePhase) private var scenePhase
     @State private var born = Date()
     @State private var stoppedAt: Date?
     @State private var restAngle: Double = 0
     // Bumped once the flower is at rest, so the clock below stops ticking.
     @State private var restTick = 0
 
-    private static let turn: Double = 360 / 5.6        // degrees a second while thinking
-    private static let settle: Double = 0.42            // seconds to come to rest
+    private static let turn: Double = Motion.Flower.turn        // degrees a second while thinking
+    private static let settle: Double = Motion.Work.settle            // seconds to come to rest
     private static let bloom: Double = 0.95             // seconds to unfold
 
     var body: some View {
         let _ = restTick
         Group {
-            if reduceMotion {
+            if reduceMotion || lowPower || scenePhase != .active {
                 canvas(at: Date(), still: true)
             } else if needsClock {
                 TimelineView(.animation) { frame in canvas(at: frame.date) }
@@ -267,7 +272,7 @@ struct ThinkingSheet: View {
     }
 
     @ViewBuilder private func tools(_ message: ChatMessage) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: Space.m) {
             if message.reasoningTranslation != nil {
                 Picker("显示方式", selection: $display) {
                     ForEach(Display.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -288,10 +293,10 @@ struct ThinkingSheet: View {
                 .accessibilityLabel("将思考过程翻译成中文")
             }
         }
-        .font(TypeScale.caption).foregroundStyle(Ink.ink3).buttonStyle(.plain)
+        .font(TypeScale.caption).foregroundStyle(Ink.ink3).buttonStyle(.pressFeedback)
         .frame(minHeight: 36).padding(.bottom, 14)
         if let error = store.translationError(threadID: target.threadID, messageID: target.messageID) {
-            Text(error).font(TypeScale.tiny).foregroundStyle(Ink.ink3).padding(.bottom, 12)
+            Text(error).font(TypeScale.tiny).foregroundStyle(Ink.ink3).padding(.bottom, Space.m)
         }
     }
 
@@ -300,7 +305,7 @@ struct ThinkingSheet: View {
             if display == .bilingual {
                 caption("原文")
                 ThinkingTimeline(steps: ThinkingSteps.split(message.reasoning), live: false)
-                caption("中文译文").padding(.top, 8)
+                caption("中文译文").padding(.top, Space.s)
             }
             ThinkingTimeline(steps: ThinkingSteps.split(translated), live: false)
         } else {
@@ -333,7 +338,7 @@ struct ThinkingTimeline: View {
                         row(step, last: last, chevron: false)
                     }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressFeedback)
             }
         }
         .accessibilityElement(children: .contain)
@@ -345,18 +350,18 @@ struct ThinkingTimeline: View {
             Group {
                 if live && last { ThinkingMark(live: true, size: 12) } else { Circle().fill(Ink.seal.opacity(0.36)).frame(width: 8, height: 8) }
             }
-            .frame(width: 9).padding(.top, 8)
+            .frame(width: 9).padding(.top, Space.s)
             Text(step).font(TypeScale.serif(15)).lineSpacing(6).foregroundStyle(Ink.ink)
                 .lineLimit(4).multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if chevron {
-                Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(Ink.ink3)
-                    .padding(.top, 8)
+                Image(systemName: "chevron.right").font(.system(size: SymbolSize.accessory, weight: .regular)).foregroundStyle(Ink.ink3)
+                    .padding(.top, Space.s)
             }
         }
         .padding(.bottom, last ? 0 : 20)
         .background(alignment: .topLeading) {
-            if !last { Rectangle().fill(Ink.line).frame(width: 1).padding(.top, 20).padding(.leading, 4) }
+            if !last { Rectangle().fill(Ink.line).frame(width: 1).padding(.top, Space.roomy).padding(.leading, Space.xs) }
         }
         .contentShape(Rectangle())
     }

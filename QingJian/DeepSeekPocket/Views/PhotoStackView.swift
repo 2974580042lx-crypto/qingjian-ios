@@ -17,6 +17,7 @@ final class PhotoStackGestureHostView: UIView {}
 struct PhotoStackView: View {
     let names: [String]
 
+    @Namespace private var galleryZoom
     @State private var topIndex = 0
     @State private var dragOffsetX: CGFloat = 0
     @State private var isCycling = false
@@ -61,8 +62,10 @@ struct PhotoStackView: View {
                     .accessibilityLabel("照片堆叠，共 \(names.count) 张，当前第 \((topIndex % max(1, names.count)) + 1) 张。左右滑动切换，轻点查看大图。")
             }
         }
+        .zoomSource("photo-deck", in: galleryZoom)
         .fullScreenCover(item: $gallerySelection) { selection in
-            PhotoGallerySheet(names: names, initialIndex: selection.index)
+            PhotoGallerySheet(names: names, initialIndex: selection.index, selected: { topIndex = $0 })
+                .zoomDestination("photo-deck", in: galleryZoom)
         }
     }
 
@@ -73,9 +76,9 @@ struct PhotoStackView: View {
             .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .stroke(Ink.line, lineWidth: 0.8)
+                    .stroke(Ink.line, lineWidth: SurfaceStyle.rule)
             )
-            .shadow(color: Color.black.opacity(0.08), radius: 6, y: 2)
+            .shadow(color: SurfaceStyle.lift, radius: SurfaceStyle.liftRadius, y: 2)
     }
 
     private var stackedDeck: some View {
@@ -115,21 +118,21 @@ struct PhotoStackView: View {
                         RoundedRectangle(cornerRadius: radius, style: .continuous)
                             .stroke(Ink.paper, lineWidth: 2.2)
                     )
-                    .shadow(color: Color.black.opacity(isFront ? 0.16 : 0.10), radius: 7, y: 3)
+                    .shadow(color: SurfaceStyle.lift, radius: SurfaceStyle.liftRadius, y: 2)
                     .overlay(alignment: .bottomTrailing) {
                         if isFront {
-                            HStack(spacing: 4) {
+                            HStack(spacing: Space.xs) {
                                 Image(systemName: "photo.stack.fill")
-                                    .font(.system(size: 10, weight: .semibold))
+                                    .font(.system(size: SymbolSize.accessory, weight: .regular))
                                 Text("\(safeTop + 1)/\(total)")
                                     .font(.system(size: 11.5, weight: .semibold))
                                     .monospacedDigit()
                             }
                             .foregroundStyle(Color.white)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
+                            .padding(.horizontal, Space.s)
+                            .padding(.vertical, Space.xs)
                             .background(Color.black.opacity(0.58), in: Capsule())
-                            .padding(8)
+                            .padding(Space.s)
                         }
                     }
                     .scaleEffect(scale)
@@ -141,7 +144,7 @@ struct PhotoStackView: View {
         }
         .padding(.horizontal, 18)
         .padding(.top, 10)
-        .padding(.bottom, 4)
+        .padding(.bottom, Space.xs)
         .overlay {
             PhotoStackPanOverlay(
                 onChanged: { dx in
@@ -306,7 +309,10 @@ struct PhotoGallerySheet: View {
         let image: UIImage
     }
 
-    init(names: [String], initialIndex: Int) {
+    let selected: (Int) -> Void
+
+    init(names: [String], initialIndex: Int, selected: @escaping (Int) -> Void = { _ in }) {
+        self.selected = selected
         self.names = names
         self.initialIndex = initialIndex
         _currentIndex = State(initialValue: max(0, min(initialIndex, max(0, names.count - 1))))
@@ -314,7 +320,7 @@ struct PhotoGallerySheet: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            Color.black.ignoresSafeArea()
+            Color(white: 0.06).ignoresSafeArea()
 
             TabView(selection: $currentIndex) {
                 ForEach(Array(names.enumerated()), id: \.offset) { index, name in
@@ -322,6 +328,7 @@ struct PhotoGallerySheet: View {
                         .tag(index)
                 }
             }
+            .onChange(of: currentIndex) { _, index in selected(index) }
             .tabViewStyle(.page(indexDisplayMode: names.count > 1 ? .automatic : .never))
             .ignoresSafeArea()
 
@@ -330,7 +337,7 @@ struct PhotoGallerySheet: View {
                     dismiss()
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.system(size: SymbolSize.inline, weight: .regular))
                         .foregroundStyle(Color.white)
                         .frame(width: 40, height: 40)
                         .background(Color.white.opacity(0.16), in: Circle())
@@ -343,7 +350,7 @@ struct PhotoGallerySheet: View {
                     Text("\(currentIndex + 1) / \(names.count)")
                         .font(.system(size: 14, weight: .medium, design: .monospaced))
                         .foregroundStyle(Color.white)
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, Space.m)
                         .padding(.vertical, 6)
                         .background(Color.white.opacity(0.14), in: Capsule())
                 }
@@ -354,15 +361,15 @@ struct PhotoGallerySheet: View {
                     shareCurrentPhoto()
                 } label: {
                     Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.system(size: SymbolSize.inline, weight: .regular))
                         .foregroundStyle(Color.white)
                         .frame(width: 40, height: 40)
                         .background(Color.white.opacity(0.16), in: Circle())
                 }
                 .accessibilityLabel("保存或分享图片")
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
+            .padding(.horizontal, Space.l)
+            .padding(.top, Space.m)
         }
         .preferredColorScheme(.dark)
         .sheet(item: $shareItem) { wrapper in
@@ -395,7 +402,7 @@ private struct ZoomablePhotoPage: View {
             } else {
                 VStack(spacing: 10) {
                     Image(systemName: "photo")
-                        .font(.system(size: 36))
+                        .font(.system(size: 36, weight: .regular))
                         .foregroundStyle(Color.white.opacity(0.5))
                     Text("图片文件已不在这台手机上")
                         .font(TypeScale.caption)

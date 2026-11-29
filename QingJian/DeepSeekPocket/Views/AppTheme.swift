@@ -30,7 +30,7 @@ enum Ink {
     static var raised: Color { Color.adaptive(light: 0xF2F2F1, dark: 0x262626) }
     static var ink: Color { Personal.ink }
     static var ink2: Color { Color.adaptive(light: 0x424240, dark: 0xC8C8C4) }
-    static var ink3: Color { Color.adaptive(light: 0x757572, dark: 0x969692) }
+    static var ink3: Color { Color.adaptive(light: 0x757572, dark: 0xA2A29E) }
     static var line: Color {
         Color.adaptive(light: 0x171717, dark: 0xEDEDEB, lightAlpha: 0.075, darkAlpha: 0.10)
     }
@@ -54,14 +54,28 @@ enum Palette {
 
 enum Space {
     static let xs: CGFloat = 4, s: CGFloat = 8, m: CGFloat = 12, l: CGFloat = 16
+    static let roomy: CGFloat = 20
     static let xl: CGFloat = 24, xxl: CGFloat = 32, section: CGFloat = 40
 }
 
 enum Radius {
-    static let control: CGFloat = 14, field: CGFloat = 20, sheet: CGFloat = 34
+    static let small: CGFloat = 8, control: CGFloat = 12, card: CGFloat = 16, field: CGFloat = 22
+    static let sheet: CGFloat = 34
     // The page corners while the sidebar is open.
     static let pageFront: CGFloat = 54
     static let pageBack: CGFloat = 44
+}
+
+enum SurfaceStyle {
+    static let rule: CGFloat = 0.5
+    static let block = Color.adaptive(light: 0x171717, dark: 0xEDEDEB, lightAlpha: 0.04, darkAlpha: 0.06)
+    static let lift = Color.black.opacity(0.06)
+    static let liftRadius: CGFloat = 8
+    static let drawerOpacity: Float = 0.08
+}
+
+enum SymbolSize {
+    static let inline: CGFloat = 16, toolbar: CGFloat = 18, accessory: CGFloat = 12
 }
 
 enum TypeScale {
@@ -108,22 +122,22 @@ enum TypeScale {
     static func mono(_ size: CGFloat, relativeTo style: Font.TextStyle = .caption) -> Font {
         .system(size: size, weight: .medium, design: .monospaced)
     }
-    static var pageTitle: Font { ui(30, weight: .bold, relativeTo: .largeTitle) }
-    static var hero: Font { ui(28, weight: .semibold, relativeTo: .title) }
-    static var subject: Font { ui(18, weight: .medium, relativeTo: .title3) }
+    static var pageTitle: Font { ui(20, weight: .semibold, relativeTo: .title2) }
+    static var hero: Font { pageTitle }
+    static var subject: Font { ui(17, weight: .medium, relativeTo: .headline) }
     static var answer: Font { ui(17) }
     static var note: Font { ui(15, relativeTo: .callout) }
-    static var body: Font { ui(16.5) }
+    static var body: Font { ui(17) }
     static var label: Font { ui(13, relativeTo: .footnote) }
     static var caption: Font { ui(13, relativeTo: .caption) }
-    static var tiny: Font { ui(11.5, relativeTo: .caption2) }
+    static var tiny: Font { caption }
 }
 
 enum InkAppearance {
     @MainActor static func apply() {
         let ink = UIColor(Ink.ink)
-        let large = UIFont.systemFont(ofSize: 30, weight: .bold)
-        let inline = UIFont.systemFont(ofSize: 17, weight: .semibold)
+        let large = UIFont.systemFont(ofSize: 20, weight: .semibold)
+        let inline = UIFont.systemFont(ofSize: 20, weight: .semibold)
         func update(_ bar: UINavigationBar) {
             bar.largeTitleTextAttributes = [.font: UIFontMetrics(forTextStyle: .largeTitle).scaledFont(for: large), .foregroundColor: ink]
             bar.titleTextAttributes = [.font: UIFontMetrics(forTextStyle: .headline).scaledFont(for: inline), .foregroundColor: ink]
@@ -173,15 +187,27 @@ extension View {
 /// Small controls dip and shrink a touch while pressed and spring back on release,
 /// so a tap is felt as well as seen.
 struct PressFeedbackStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var scale: CGFloat = Motion.Press.control
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.9 : 1)
-            .opacity(configuration.isPressed ? 0.62 : 1)
-            .animation(configuration.isPressed ? Motion.pressDown : Motion.pressUp, value: configuration.isPressed)
+        configuration.label.modifier(PressAppearance(pressed: configuration.isPressed, scale: scale))
     }
 }
-extension ButtonStyle where Self == PressFeedbackStyle { static var pressFeedback: PressFeedbackStyle { PressFeedbackStyle() } }
+
+struct PressAppearance: ViewModifier {
+    let pressed: Bool
+    var scale = Motion.Press.control
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    func body(content: Content) -> some View {
+        content.scaleEffect(pressed && !reduced ? scale : 1)
+            .opacity(pressed ? Motion.Press.opacity : 1)
+            .animation(pressed ? Motion.pressDown : Motion.pressUp, value: pressed)
+    }
+}
+extension ButtonStyle where Self == PressFeedbackStyle {
+    static var pressFeedback: Self { Self() }
+    static var glyphPress: Self { Self(scale: Motion.Press.glyph) }
+    static var glassPress: Self { Self(scale: Motion.Press.glass) }
+}
 
 /// Chinese reading text: Chinese punctuation (full-width quotes) even in the system font,
 /// whose Latin quotes left odd gaps. No extra letter spacing: Apple sets Chinese without
@@ -283,7 +309,7 @@ struct SealStamp: View {
     }
 }
 
-struct InkRule: View { var body: some View { Rectangle().fill(Ink.line).frame(height: 0.5).accessibilityHidden(true) } }
+struct InkRule: View { var body: some View { Rectangle().fill(Ink.line).frame(height: SurfaceStyle.rule).accessibilityHidden(true) } }
 
 struct InkSectionHeader: View {
     let title: String
@@ -301,7 +327,7 @@ struct InkRow: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(alignment: .center, spacing: Space.m) {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: Space.xs) {
                     Text(title).font(TypeScale.subject).foregroundStyle(Ink.ink)
                     if let detail { Text(detail).font(TypeScale.caption).foregroundStyle(Ink.ink3).lineLimit(2) }
                 }
@@ -321,7 +347,8 @@ struct InkPrimaryButtonStyle: ButtonStyle {
         configuration.label.font(TypeScale.serif(16).weight(.semibold)).foregroundStyle(Ink.onSolid)
             .padding(.horizontal, 22).frame(maxWidth: .infinity).frame(height: height)
             .background(Ink.solid, in: RoundedRectangle(cornerRadius: height / 2, style: .continuous))
-            .opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1) : 0.4)
+            .opacity(isEnabled ? 1 : 0.4)
+            .modifier(PressAppearance(pressed: configuration.isPressed))
     }
 }
 
@@ -330,7 +357,7 @@ struct InkGlassButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(TypeScale.serif(15)).foregroundStyle(Ink.ink)
             .padding(.horizontal, 18).frame(height: height)
-            .clearGlass(radius: height / 2).opacity(configuration.isPressed ? 0.84 : 1)
+            .clearGlass(radius: height / 2).modifier(PressAppearance(pressed: configuration.isPressed))
     }
 }
 
@@ -343,9 +370,9 @@ struct GlassCircle: View {
     var action: () -> Void
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 17, weight: .medium)).foregroundStyle(Ink.ink).frame(width: 44, height: 44)
+            Image(systemName: symbol).font(.system(size: SymbolSize.inline, weight: .regular)).foregroundStyle(Ink.ink).frame(width: 44, height: 44)
         }
-        .buttonStyle(.plain).clearGlass(radius: 22)
+        .buttonStyle(.glassPress).clearGlass(radius: Radius.field)
         .accessibilityElement(children: .ignore).accessibilityLabel(label).accessibilityIdentifier(label).accessibilityAddTraits(.isButton)
     }
 }
@@ -370,9 +397,11 @@ struct ClaudeSheetCloseButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: "xmark")
-                .font(.system(size: 14, weight: .medium))
+                .font(.system(size: SymbolSize.inline, weight: .regular))
+                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                 .foregroundStyle(Ink.ink)
         }
+        .buttonStyle(.pressFeedback)
         .accessibilityLabel(label)
     }
 }
@@ -537,9 +566,7 @@ struct ClaudeSecondaryPillStyle: ButtonStyle {
                     .fill(Color.adaptive(light: 0x222220, dark: 0xECEBE7))
             }
             .contentShape(InkCapsule())
-            .scaleEffect(configuration.isPressed ? 0.95 : 1)
-            .opacity(configuration.isPressed ? 0.86 : 1)
-            .animation(configuration.isPressed ? Motion.pressDown : Motion.pressUp, value: configuration.isPressed)
+            .modifier(PressAppearance(pressed: configuration.isPressed))
     }
 }
 
@@ -613,7 +640,7 @@ enum Personal {
         Preset(id: "sky", title: "夜雨蓝", light: 0x2E7DE9, dark: 0x7AA2F7),
     ]
     static let paperPresets = [
-        Preset(id: "ivory", title: "柔白", light: 0xFAFAFA, dark: 0x171717),
+        Preset(id: "ivory", title: "柔白", light: 0xFAFAFA, dark: 0x181818),
         Preset(id: "white", title: "纯白", light: 0xFFFFFF, dark: 0x0C0C0C),
         Preset(id: "grey", title: "浅灰", light: 0xF4F4F3, dark: 0x1C1C1E),
         Preset(id: "gruvbox", title: "胶片", light: 0xFBF1C7, dark: 0x1D2021),
@@ -622,17 +649,17 @@ enum Personal {
         Preset(id: "tokyonight", title: "夜雨", light: 0xD5D6DB, dark: 0x16161E),
     ]
     private static let sheetFor: [String: (UInt32, UInt32)] = [
-        "ivory": (0xF4F4F3, 0x121212), "white": (0xF5F5F4, 0x050505), "grey": (0xECECEB, 0x141416),
+        "ivory": (0xF4F4F3, 0x202020), "white": (0xF5F5F4, 0x050505), "grey": (0xECECEB, 0x141416),
         "gruvbox": (0xF2E5BC, 0x282828), "catppuccin": (0xE6E9EF, 0x1E1E2E),
         "rosepine": (0xF2E9E1, 0x1F1D2E), "tokyonight": (0xCBCCD1, 0x1A1B26),
     ]
     private static let groupedBgFor: [String: (UInt32, UInt32)] = [
-        "ivory": (0xF5F5F4, 0x141414), "white": (0xF5F5F5, 0x0A0A0A), "grey": (0xEFEFEE, 0x141416),
+        "ivory": (0xF5F5F4, 0x181818), "white": (0xF5F5F5, 0x0A0A0A), "grey": (0xEFEFEE, 0x141416),
         "gruvbox": (0xF4E8C1, 0x181A1B), "catppuccin": (0xE8ECF2, 0x141420),
         "rosepine": (0xF4ECE4, 0x151320), "tokyonight": (0xCFD1D8, 0x12131B),
     ]
     private static let cardFor: [String: (UInt32, UInt32)] = [
-        "ivory": (0xFFFFFF, 0x242424), "white": (0xFFFFFF, 0x1A1A1A), "grey": (0xFFFFFF, 0x232326),
+        "ivory": (0xFFFFFF, 0x292929), "white": (0xFFFFFF, 0x1A1A1A), "grey": (0xFFFFFF, 0x232326),
         "gruvbox": (0xFEF9E4, 0x262829), "catppuccin": (0xFFFFFF, 0x232334),
         "rosepine": (0xFFFDFB, 0x242136), "tokyonight": (0xF3F4F7, 0x1F202E),
     ]

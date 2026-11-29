@@ -6,6 +6,7 @@ import UIKit
 /// Uses restrained 500 medium typography, neutral row fill, and a soft blue 52×52 document tile.
 @MainActor
 struct DeliverableFileRow: View {
+    @Environment(\.chatZoomSpace) private var zoomSpace
     let item: ProjectDeliverable
     let open: () -> Void
 
@@ -35,12 +36,12 @@ struct DeliverableFileRow: View {
             open()
         } label: {
             HStack(spacing: 14) {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
                     .fill(tileBackground)
                     .frame(width: 52, height: 52)
                     .overlay {
                         Image(systemName: iconName)
-                            .font(.system(size: 20, weight: .regular))
+                            .font(.system(size: SymbolSize.toolbar, weight: .regular))
                             .foregroundStyle(tileGlyph)
                     }
 
@@ -64,14 +65,15 @@ struct DeliverableFileRow: View {
             .padding(.leading, 7)
             .padding(.trailing, 14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(rowBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background(rowBackground, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(Ink.line, lineWidth: 0.8)
+                RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+                    .stroke(Ink.line, lineWidth: SurfaceStyle.rule)
             )
-            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
         }
         .buttonStyle(.pressFeedback)
+        .zoomSource(ChatZoomSource.deliverable(item.id), in: zoomSpace)
         .accessibilityLabel("\(item.title)，\(item.claudeSubtitle)，点击预览或导出")
     }
 
@@ -94,7 +96,7 @@ struct DeliverableFileRowList: View {
     let open: (ProjectDeliverable) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: Space.s) {
             ForEach(deliverables) { item in
                 DeliverableFileRow(item: item) {
                     open(item)
@@ -186,7 +188,7 @@ struct DeliverableDetailSheet: View {
                         saveToFiles()
                     } label: {
                         Image(systemName: "folder.badge.plus")
-                            .font(.system(size: 14.5, weight: .regular))
+                            .font(.system(size: SymbolSize.inline, weight: .regular))
                     }
                     .accessibilityLabel("存储到文件 App")
 
@@ -196,12 +198,13 @@ struct DeliverableDetailSheet: View {
                         }
                     } label: {
                         Image(systemName: "square.and.arrow.up")
-                            .font(.system(size: 14.5, weight: .regular))
+                            .font(.system(size: SymbolSize.inline, weight: .regular))
                     }
                     .accessibilityLabel("分享或用 Word / WPS 打开")
                 }
             }
         }
+        .presentationDragIndicator(.visible)
         .tint(Ink.ink)
         .onAppear { refreshPreviewURL() }
         .onChange(of: selectedID) { _, _ in
@@ -217,8 +220,8 @@ struct DeliverableDetailSheet: View {
     }
 
     private var headerMetaStrip: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: Space.s) {
+            HStack(spacing: Space.s) {
                 Text(activeItem.detailedMetaLine)
                     .font(TypeScale.tiny)
                     .foregroundStyle(Ink.ink3)
@@ -235,17 +238,17 @@ struct DeliverableDetailSheet: View {
                             }
                         }
                     } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: Space.xs) {
                             Text("版本 v\(activeItem.version) / 共 \(versions.count) 版")
                                 .font(TypeScale.ui(12, weight: .medium))
                             Image(systemName: "chevron.down")
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(.system(size: SymbolSize.accessory, weight: .regular))
                         }
                         .foregroundStyle(Ink.ink)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
                         .background(Ink.raised, in: Capsule())
-                        .overlay(Capsule().stroke(Ink.line, lineWidth: 0.7))
+                        .overlay(Capsule().stroke(Ink.line, lineWidth: SurfaceStyle.rule))
                     }
                 }
             }
@@ -263,7 +266,7 @@ struct DeliverableDetailSheet: View {
                     .foregroundStyle(Ink.seal)
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, Space.l)
         .padding(.vertical, 10)
         .background(Ink.paper)
     }
@@ -297,7 +300,7 @@ struct DeliverableDetailSheet: View {
                 ScrollView {
                     MarkdownAnswer(content: text, expandsWidth: true)
                         .padding(.horizontal, 18)
-                        .padding(.vertical, 16)
+                        .padding(.vertical, Space.l)
                 }
             case .txt, .csv:
                 let text = store.deliverableTextContent(for: activeItem)
@@ -307,7 +310,7 @@ struct DeliverableDetailSheet: View {
                         .foregroundStyle(Ink.ink)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(16)
+                        .padding(Space.l)
                 }
             }
         } else {
@@ -332,7 +335,7 @@ struct DeliverableDetailSheet: View {
                                 .font(TypeScale.tiny.weight(.medium))
                                 .foregroundStyle(Ink.ink2)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.pressFeedback)
                     }
                     if activeItem.format == .html {
                         Text(MarkdownAnswer.highlightedCode(raw, language: "html"))
@@ -341,14 +344,14 @@ struct DeliverableDetailSheet: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     } else {
                         Text(raw.isEmpty ? "（暂无文字预览）" : raw)
-                            .font(TypeScale.ui(14.5))
+                            .font(TypeScale.note)
                             .foregroundStyle(Ink.ink)
                             .lineSpacing(5)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                .padding(16)
+                .padding(Space.l)
             }
         }
     }
@@ -360,13 +363,13 @@ struct DeliverableDetailSheet: View {
                     .font(TypeScale.caption)
                     .foregroundStyle(Ink.ink3)
                 Text(text.isEmpty ? "（文件本体可能已被移除）" : text)
-                    .font(TypeScale.ui(15))
+                    .font(TypeScale.note)
                     .foregroundStyle(Ink.ink)
                     .lineSpacing(5)
                     .textSelection(.enabled)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(16)
+            .padding(Space.l)
         }
     }
 
@@ -380,18 +383,18 @@ struct DeliverableDetailSheet: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "wand.and.stars")
-                        .font(.system(size: 13.5, weight: .medium))
+                        .font(.system(size: SymbolSize.inline, weight: .regular))
                     Text("继续在对话中修改此文件")
                         .font(TypeScale.ui(14.5, weight: .medium))
                 }
                 .foregroundStyle(Ink.onSolid)
                 .frame(maxWidth: .infinity)
                 .frame(height: 44)
-                .background(Ink.solid, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(Ink.solid, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
             }
             .buttonStyle(.pressFeedback)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, Space.l)
         .padding(.vertical, 10)
         .background(Ink.paper)
     }

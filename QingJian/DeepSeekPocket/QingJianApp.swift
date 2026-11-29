@@ -5,6 +5,7 @@ import SwiftUI
 struct QingJianApp: App {
     @StateObject private var store = AppStore()
     @StateObject private var profile = ProfileStore()
+    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(FontLibrary.choiceKey) private var fontChoice = ""
     @AppStorage(FontLibrary.revisionKey) private var fontRevision = 0
@@ -18,6 +19,10 @@ struct QingJianApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
+                .environment(\.motionLowPower, lowPower)
+                .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+                    lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+                }
                 .onAppear {
                     InkAppearance.apply()
                     store.drainShortcutsShareInbox()

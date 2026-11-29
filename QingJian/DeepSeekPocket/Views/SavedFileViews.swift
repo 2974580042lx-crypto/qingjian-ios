@@ -41,6 +41,10 @@ enum SavedFileLook {
 
 @MainActor
 struct SavedFileRow: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var landingScale: CGFloat = 1
+    @Environment(\.chatZoomSpace) private var zoomSpace
     let file: SavedFile
     let open: () -> Void
 
@@ -51,12 +55,12 @@ struct SavedFileRow: View {
             open()
         } label: {
             HStack(spacing: 14) {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
                     .fill(Ink.seal.opacity(present ? 0.12 : 0.06))
                     .frame(width: 52, height: 52)
                     .overlay {
                         Image(systemName: SavedFileLook.icon(file.fileExtension))
-                            .font(.system(size: 20, weight: .regular))
+                            .font(.system(size: SymbolSize.toolbar, weight: .regular))
                             .foregroundStyle(Ink.seal.opacity(present ? 1 : 0.45))
                     }
                 VStack(alignment: .leading, spacing: 2.5) {
@@ -78,11 +82,18 @@ struct SavedFileRow: View {
             .padding(7)
             .padding(.trailing, 7)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.adaptive(light: 0xF6F6F5, dark: 0x202020), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Ink.line, lineWidth: 0.8))
-            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background(Color.adaptive(light: 0xF6F6F5, dark: 0x202020), in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
         }
         .buttonStyle(.pressFeedback)
+        .zoomSource(ChatZoomSource.file(file.id), in: zoomSpace)
+        .scaleEffect(reduced ? 1 : landingScale)
+        .onAppear {
+            guard !reduced, store.fileWork.consumeLanding(file.id) else { return }
+            withAnimation(Motion.quickFade, completionCriteria: .logicallyComplete) {
+                landingScale = Motion.Work.landingScale
+            } completion: { withAnimation(Motion.lively) { landingScale = 1 } }
+        }
         .accessibilityLabel("\(file.name)，\(SavedFileLook.label(file.fileExtension))，点击打开")
     }
 }
@@ -93,7 +104,7 @@ struct SavedFileRowList: View {
     let open: (SavedFile) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: Space.s) {
             ForEach(files) { file in
                 SavedFileRow(file: file) { open(file) }
             }
@@ -148,9 +159,9 @@ struct SavedFileSheet: View {
         let isBook = file.fileExtension == "epub"
         return VStack(spacing: 14) {
             Image(systemName: SavedFileLook.icon(file.fileExtension))
-                .font(.system(size: 46, weight: .light))
+                .font(.system(size: 46, weight: .regular))
                 .foregroundStyle(Ink.seal)
-                .padding(.bottom, 4)
+                .padding(.bottom, Space.xs)
             Text(file.name)
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(Ink.ink)
@@ -167,7 +178,7 @@ struct SavedFileSheet: View {
                 Label(isBook ? "用「图书」等 App 打开" : "用其他 App 打开", systemImage: "square.and.arrow.up")
                     .font(.system(size: 16, weight: .semibold))
                     .padding(.horizontal, 22)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, Space.m)
                     .foregroundStyle(.white)
                     .background(Ink.seal, in: Capsule())
             }
@@ -183,9 +194,9 @@ struct SavedFileSheet: View {
     }
 
     private var gone: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: Space.m) {
             Image(systemName: "questionmark.folder")
-                .font(.system(size: 40, weight: .light))
+                .font(.system(size: 40, weight: .regular))
                 .foregroundStyle(Ink.ink3)
             Text("这个文件已经不在「下载」文件夹里了")
                 .font(.system(size: 16, weight: .medium))
@@ -196,5 +207,75 @@ struct SavedFileSheet: View {
         }
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// Presentation-only observations. Incoming bytes never publish the whole AppStore.
+@MainActor @Observable
+final class FileWorkDisplay {
+    struct Job: Identifiable {
+        let id: String
+        let thread: UUID
+        let message: UUID
+        var title: String
+        var fraction: Double?
+    }
+    private(set) var jobs: [String: Job] = [:]
+    @ObservationIgnored private var latestFiles: Set<UUID> = []
+    @ObservationIgnored private var landedAt = Date.distantPast
+
+    func begin(step: ToolActivity, thread: UUID, message: UUID) {
+        jobs[step.id] = Job(id: step.id, thread: thread, message: message, title: step.title)
+    }
+    func accept(_ update: FileJobUpdate, for id: String) -> Bool {
+        guard var job = jobs[id] else { return true }
+        if let fraction = update.fraction {
+            guard fraction.isFinite, fraction >= (job.fraction ?? 0) else { return false }
+            job.fraction = min(1, fraction)
+        }
+        job.title = update.text
+        jobs[id] = job
+        return true
+    }
+    func end(_ id: String) { jobs.removeValue(forKey: id) }
+    func noteLanding(_ ids: [UUID]) {
+        guard !ids.isEmpty else { return }
+        latestFiles = Set(ids)
+        landedAt = Date()
+    }
+    func consumeLanding(_ id: UUID) -> Bool {
+        latestFiles.remove(id) != nil && Date().timeIntervalSince(landedAt) < Motion.Work.settle * 2
+    }
+}
+
+struct WorkProgressLine: View {
+    let fraction: Double?
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    var body: some View {
+        Rectangle().fill(Ink.line)
+            .overlay(alignment: .leading) {
+                if let fraction {
+                    Rectangle().fill(Ink.ink3).scaleEffect(x: min(1, max(0, fraction)), anchor: .leading)
+                        .animation(reduced ? nil : Motion.follow, value: fraction)
+                }
+            }
+            .frame(height: Motion.Work.line)
+            .accessibilityHidden(true)
+    }
+}
+
+struct PendingSavedFiles: View {
+    let threadID: UUID?
+    let messageID: UUID
+    @EnvironmentObject private var store: AppStore
+    var body: some View {
+        ForEach(store.fileWork.jobs.values.filter { $0.message == messageID && $0.thread == threadID }.sorted { $0.id < $1.id }) { job in
+            VStack(alignment: .leading, spacing: Space.s) {
+                Label(job.title, systemImage: "doc").font(TypeScale.caption).lineLimit(2)
+                WorkProgressLine(fraction: job.fraction)
+            }
+            .foregroundStyle(Ink.ink2).padding(.vertical, Space.s)
+            .transition(.opacity)
+        }
     }
 }

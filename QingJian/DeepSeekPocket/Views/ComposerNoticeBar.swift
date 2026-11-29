@@ -20,14 +20,14 @@ struct ComposerNoticeBar: View {
                     Button(action: { Haptic.tap(); action() }) {
                         Text(actionTitle).underline().foregroundStyle(Ink.ink)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressFeedback)
                     .padding(.leading, 6)
                 }
                 if let secondTitle, let second {
                     Button(action: { Haptic.tap(); second() }) {
                         Text(secondTitle).underline().foregroundStyle(Ink.ink)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressFeedback)
                     .padding(.leading, 10)
                 }
             }
@@ -37,7 +37,7 @@ struct ComposerNoticeBar: View {
             if let dismiss {
                 Button(action: { withMotion(Motion.snappy) { dismiss() } }) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.system(size: SymbolSize.accessory, weight: .regular))
                         .foregroundStyle(Ink.ink3)
                         .frame(width: 28, height: 24)
                         .contentShape(Rectangle())
@@ -46,11 +46,11 @@ struct ComposerNoticeBar: View {
                 .accessibilityLabel("关闭提示")
             }
         }
-        .padding(.leading, 16)
+        .padding(.leading, Space.l)
         .padding(.trailing, dismiss == nil ? 16 : 6)
         .padding(.vertical, 10)
-        .background(Ink.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Ink.line, lineWidth: 0.6))
+        .background(Ink.raised, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).stroke(Ink.line, lineWidth: SurfaceStyle.rule))
         .transition(.barRise)
         .accessibilityElement(children: .contain)
     }

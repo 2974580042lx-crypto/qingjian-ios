@@ -41,7 +41,7 @@ struct ProjectMemoryEntriesView: View {
                             .font(TypeScale.ui(16, weight: .medium))
                             .foregroundStyle(Ink.ink)
                         Text("在这个项目里聊几次，你说过、以后还用得上的事会记在这里。")
-                            .font(TypeScale.ui(14))
+                            .font(TypeScale.note)
                             .foregroundStyle(Ink.ink3)
                     }
                     .padding(.vertical, 6)
@@ -81,15 +81,15 @@ struct ProjectMemoryEntriesView: View {
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(batch.summary)
-                                    .font(TypeScale.ui(14.5))
+                                    .font(TypeScale.note)
                                     .foregroundStyle(Ink.ink)
                                 Text(batch.at.formatted(date: .abbreviated, time: .shortened) + (batch.byUser ? " · 你改的" : " · 自动整理"))
-                                    .font(TypeScale.ui(12))
+                                    .font(TypeScale.caption)
                                     .foregroundStyle(Ink.ink3)
                             }
                             Spacer(minLength: 8)
                             Button("撤回") { store.undoMemoryChange(batch.id, in: projectID) }
-                                .font(TypeScale.ui(14))
+                                .font(TypeScale.note)
                                 .foregroundStyle(Ink.ink)
                                 .buttonStyle(.borderless)
                         }
@@ -119,7 +119,7 @@ struct ProjectMemoryEntriesView: View {
                         NavigationLink("1.45 的原始记忆") {
                             ScrollView {
                                 Text(legacy)
-                                    .font(TypeScale.ui(15))
+                                    .font(TypeScale.note)
                                     .foregroundStyle(Ink.ink)
                                     .lineSpacing(5)
                                     .textSelection(.enabled)
@@ -145,7 +145,7 @@ struct ProjectMemoryEntriesView: View {
     }
 
     private func header(_ text: String) -> some View {
-        Text(text).font(TypeScale.ui(13)).foregroundStyle(Ink.ink3).textCase(nil)
+        Text(text).font(TypeScale.caption).foregroundStyle(Ink.ink3).textCase(nil)
     }
 
     private func row(_ item: ProjectMemoryItem) -> some View {
@@ -160,19 +160,19 @@ struct ProjectMemoryEntriesView: View {
         return Button { editing = ProjectMemoryEditTarget(item: item) } label: {
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.text)
-                    .font(TypeScale.ui(15))
+                    .font(TypeScale.note)
                     .foregroundStyle(expired ? Ink.ink3 : Ink.ink)
                     .lineSpacing(3)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Text(caption)
-                    .font(TypeScale.ui(12))
+                    .font(TypeScale.caption)
                     .foregroundStyle(Ink.ink3)
                     .lineLimit(1)
             }
             .padding(.vertical, 2)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressFeedback)
         .swipeActions(edge: .trailing) {
             Button("删除", role: .destructive) { store.changeMemory([.delete(id: item.id)], in: projectID) }
         }
@@ -231,7 +231,7 @@ struct ProjectMemoryItemEditor: View {
                 .claudeCardRow()
                 if let item, let quote = item.sourceQuote, !quote.isEmpty {
                     Section("你当时说的") {
-                        Text(quote).font(TypeScale.ui(14)).foregroundStyle(Ink.ink2)
+                        Text(quote).font(TypeScale.note).foregroundStyle(Ink.ink2)
                     }
                     .claudeCardRow()
                 }
@@ -261,6 +261,7 @@ struct ProjectMemoryItemEditor: View {
         }
         .tint(Ink.ink)
         .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
         .onAppear {
             guard !loaded else { return }
             loaded = true

@@ -107,7 +107,7 @@ struct PersonalizationView: View {
             .claudeCardRow()
             Section {
                 FontSettingsRows()
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: Space.s) {
                     HStack { Text("正文字号"); Spacer(); Text("\(Int(readingSize))").foregroundStyle(Ink.ink3).monospacedDigit() }
                     Slider(value: $readingSize, in: 14...22, step: 1).tint(Ink.seal)
                 }
@@ -207,7 +207,7 @@ struct SwatchRow: View {
                 }
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, Space.xs)
     }
 }
 
@@ -222,7 +222,7 @@ struct BubbleSwatchRow: View {
                 Text("你的气泡"); Spacer()
                 Text(selected == "custom" ? "自选" : (selected == "accent" ? "强调色淡底" : "浅灰")).foregroundStyle(Ink.ink3)
             }
-            HStack(spacing: 12) {
+            HStack(spacing: Space.m) {
                 Button { Personal.set("grey", for: Personal.bubbleKey) } label: {
                     Swatch(color: Ink.raised, selected: selected == "grey")
                 }.buttonStyle(.pressFeedback).accessibilityLabel("你的气泡：浅灰")
@@ -235,7 +235,7 @@ struct BubbleSwatchRow: View {
                 .labelsHidden().accessibilityLabel("自选气泡颜色")
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, Space.xs)
     }
 }
 
@@ -244,7 +244,7 @@ private struct Swatch: View {
     let selected: Bool
     var body: some View {
         Circle().fill(color).frame(width: 30, height: 30)
-            .overlay(Circle().stroke(Ink.line, lineWidth: 1))
+            .overlay(Circle().stroke(Ink.line, lineWidth: SurfaceStyle.rule))
             .padding(3)
             .overlay(Circle().stroke(selected ? Ink.ink : Color.clear, lineWidth: 2))
             .frame(width: 44, height: 44)
@@ -265,25 +265,25 @@ private struct PersonalPreview: View {
                     .userMessageStyle()
                     .foregroundStyle(Ink.ink)
                     .padding(.horizontal, 15).padding(.vertical, 10)
-                    .background(Personal.bubble, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .background(Personal.bubble, in: RoundedRectangle(cornerRadius: Radius.field, style: .continuous))
             }
             HStack(spacing: 7) {
                 ThinkingMark(live: false, size: 14, tint: Ink.ink3.opacity(0.8))
                 Text("已思考 2 秒").font(.system(size: 13, weight: .regular)).foregroundStyle(Ink.ink3).monospacedDigit()
-                Image(systemName: "chevron.right").font(.system(size: 10, weight: .medium)).foregroundStyle(Ink.ink3.opacity(0.75))
+                Image(systemName: "chevron.right").font(.system(size: SymbolSize.accessory, weight: .regular)).foregroundStyle(Ink.ink3.opacity(0.75))
             }
             MarkdownParagraph(text: "天气好的话，可以下午 3 点去**城郊的湖边**走走，顺便复习 15 个 `English` 单词。")
             HStack {
-                ThinkingMark(live: true, size: 14)
+                ThinkingMark(live: false, size: 14)
                 Spacer()
-                Image(systemName: "arrow.up").font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+                Image(systemName: "arrow.up").font(.system(size: SymbolSize.inline, weight: .regular)).foregroundStyle(.white)
                     .frame(width: 34, height: 34).background(Ink.seal, in: Circle())
                     .accessibilityHidden(true)
             }
         }
         .padding(.horizontal, Personal.margin).padding(.vertical, 18)
-        .background(Ink.paper, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(Ink.line, lineWidth: 1))
+        .background(Ink.paper, in: RoundedRectangle(cornerRadius: Radius.field, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Radius.field, style: .continuous).stroke(Ink.line, lineWidth: SurfaceStyle.rule))
         .padding(.vertical, 6)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("个性化预览")

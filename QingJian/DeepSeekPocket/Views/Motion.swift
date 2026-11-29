@@ -10,34 +10,44 @@ import UIKit
 enum Motion {
     @MainActor static var reduced: Bool { UIAccessibility.isReduceMotionEnabled }
 
-    // MARK: Springs
+    static let pressDown = Animation.spring(response: 0.16, dampingFraction: 0.94)
+    static let pressUp = Animation.spring(response: 0.19, dampingFraction: 0.86)
+    static let snappy = Animation.spring(response: 0.34, dampingFraction: 0.90)
+    static let lively = Animation.spring(response: 0.40, dampingFraction: 0.84)
+    static let gentle = Animation.spring(response: 0.42, dampingFraction: 0.94)
+    static let follow = Animation.spring(response: 0.30, dampingFraction: 1)
+    static let list = Animation.spring(response: 0.38, dampingFraction: 0.90)
+    static let fade = Animation.spring(response: 0.30, dampingFraction: 1)
+    static let quickFade = Animation.spring(response: 0.18, dampingFraction: 1)
 
-    /// A button going down under the finger: fast and firm.
-    static let pressDown = Animation.spring(response: 0.16, dampingFraction: 0.9)
-    /// The same button coming back: a little give, so it feels like rubber, not tin.
-    static let pressUp = Animation.spring(response: 0.36, dampingFraction: 0.58)
-    /// Most things that appear, move or resize: quick and settled, no wobble.
-    static let snappy = Animation.spring(response: 0.34, dampingFraction: 0.86)
-    /// Things that should land with life: your message, a finished answer's controls.
-    static let lively = Animation.spring(response: 0.46, dampingFraction: 0.74)
-    /// Large, calm moves: the welcome page, a chat coming in.
-    static let gentle = Animation.spring(response: 0.62, dampingFraction: 0.9)
-    /// 1.47.1: the page keeping up with an answer being written. Critically damped, so it
-    /// glides up after each new line and never bounces; a new line mid-glide just retargets it.
-    static let follow = Animation.spring(response: 0.3, dampingFraction: 1)
-    /// Lists reordering: pinning, deleting, moving into a project.
-    static let list = Animation.spring(response: 0.42, dampingFraction: 0.86)
-    /// Fades with no movement.
-    static let fade = Animation.easeInOut(duration: 0.22)
-    static let quickFade = Animation.easeOut(duration: 0.14)
-
-    // MARK: Sequences
-
-    /// The gap between items that arrive one after another.
-    static let stagger: Double = 0.032
-    /// `base`, held back by `index` steps of `stagger` (at most `cap` steps).
-    static func staggered(_ index: Int, base: Animation = Motion.snappy, cap: Int = 12) -> Animation {
-        base.delay(Double(max(0, min(index, cap))) * stagger)
+    static let stagger = 0.024
+    static let staggerLimit = 8
+    static func staggered(_ index: Int, base: Animation = Motion.snappy) -> Animation? {
+        guard (0..<staggerLimit).contains(index) else { return nil }
+        return base.delay(Double(index) * stagger)
+    }
+    enum Press {
+        static let control: CGFloat = 0.97, glyph: CGFloat = 0.90, glass: CGFloat = 0.92
+        static let opacity = 0.78
+    }
+    enum Flower {
+        static let welcome: CGFloat = 30, working: CGFloat = 14, arc: CGFloat = 10, greetingLift: CGFloat = 12
+        static let handoff = Animation.spring(response: 0.55, dampingFraction: 0.84)
+        static let window: Duration = .milliseconds(680)
+        static let turn = 360.0 / 5.6
+    }
+    enum ThreadSwap {
+        static let distance: CGFloat = 8
+        static let duration = 0.32
+        static let damping: CGFloat = 0.90
+    }
+    enum Work {
+        static let settle = 0.36, shimmerPeriod = 1.7
+        static let check = Animation.spring(response: 0.28, dampingFraction: 0.90)
+        static let failure = Animation.spring(response: 0.30, dampingFraction: 1)
+        static let shake: CGFloat = 4, rise: CGFloat = 6, line: CGFloat = 2
+        static let landingScale: CGFloat = 1.01
+        static let confirmationHold: Duration = .milliseconds(550)
     }
 
     // MARK: The sidebar drawer (UIKit)
@@ -50,7 +60,7 @@ enum Motion {
         /// How dark the page gets at most, in light and dark appearance.
         static let dimLight: CGFloat = 0.07
         static let dimDark: CGFloat = 0.30
-        static let duration: TimeInterval = 0.46
+        static let duration: TimeInterval = 0.40
         static let damping: CGFloat = 0.86
         static let velocity: CGFloat = 0.3
     }
@@ -191,11 +201,14 @@ extension View {
 /// gradient per frame and follows the text's own colour.
 struct ShimmerModifier: ViewModifier {
     var active: Bool
-    var period: Double = 1.7
+    var period: Double = Motion.Work.shimmerPeriod
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.motionLowPower) private var lowPower
+
     @ViewBuilder func body(content: Content) -> some View {
-        if active && !reduceMotion {
+        if active && !reduceMotion && !lowPower && scenePhase == .active {
             TimelineView(.animation) { timeline in
                 let t = timeline.date.timeIntervalSinceReferenceDate
                 let phase = CGFloat((t.truncatingRemainder(dividingBy: period)) / period)
@@ -212,7 +225,7 @@ struct ShimmerModifier: ViewModifier {
                         .frame(width: band)
                         .offset(x: -band + (width + band * 2) * phase)
                         .frame(width: width, height: proxy.size.height, alignment: .leading)
-                        .background(Color.black.opacity(0.42))
+                        .background(Color.black.opacity(0.79))
                     }
                 }
             }
@@ -225,4 +238,137 @@ struct ShimmerModifier: ViewModifier {
 extension View {
     /// A band of light passes across this while `active`.
     func shimmering(_ active: Bool = true) -> some View { modifier(ShimmerModifier(active: active)) }
+}
+
+extension EnvironmentValues {
+    @Entry var motionLowPower = false
+}
+
+extension View {
+    @ViewBuilder func zoomSource<ID: Hashable>(_ id: ID, in space: Namespace.ID?) -> some View {
+        if let space { matchedTransitionSource(id: id, in: space) } else { self }
+    }
+
+    @MainActor @ViewBuilder func zoomDestination<ID: Hashable>(_ id: ID, in space: Namespace.ID?) -> some View {
+        if let space, !Motion.reduced {
+            navigationTransition(.zoom(sourceID: id, in: space))
+        } else { self }
+    }
+}
+
+enum ChatZoomSource: Hashable {
+    case thinking(UUID), timeline(UUID), file(UUID), deliverable(UUID), edit(UUID)
+}
+
+extension EnvironmentValues {
+    @Entry var chatZoomSpace: Namespace.ID? = nil
+    @Entry var flowerMessageID: UUID? = nil
+}
+
+struct FlowerDestination: PreferenceKey {
+    static var defaultValue: [UUID: Anchor<CGRect>] { [:] }
+    static func reduce(value: inout [UUID: Anchor<CGRect>], nextValue: () -> [UUID: Anchor<CGRect>]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+struct FlowerLanding: ViewModifier {
+    let id: UUID
+    @Environment(\.flowerMessageID) private var target
+    func body(content: Content) -> some View {
+        content.opacity(target == id ? 0 : 1)
+            .anchorPreference(key: FlowerDestination.self, value: .bounds) { target == id ? [id: $0] : [:] }
+    }
+}
+
+private struct FlowerTravel: AnimatableModifier {
+    var fraction: CGFloat
+    let origin: CGPoint
+    let destination: CGRect
+    var animatableData: CGFloat {
+        get { fraction }
+        set { fraction = newValue }
+    }
+    func body(content: Content) -> some View {
+        let p = min(1, max(0, fraction))
+        let scale = 1 + (destination.width / Motion.Flower.welcome - 1) * p
+        return content.scaleEffect(scale)
+            .position(x: origin.x + (destination.midX - origin.x) * p,
+                      y: origin.y + (destination.midY - origin.y) * p - Motion.Flower.arc * 4 * p * (1 - p))
+    }
+}
+
+struct TravelingFlower: View {
+    let origin: CGPoint
+    let destination: CGRect
+    let landed: () -> Void
+    @State private var progress: CGFloat = 0
+    var body: some View {
+        ThinkingMark(live: false, size: Motion.Flower.welcome)
+            .modifier(FlowerTravel(fraction: progress, origin: origin, destination: destination))
+            .allowsHitTesting(false).accessibilityHidden(true)
+            .onAppear {
+                withAnimation(Motion.Flower.handoff, completionCriteria: .logicallyComplete) {
+                    progress = 1
+                } completion: { landed() }
+            }
+    }
+}
+
+struct SourceCountMotion: ViewModifier {
+    let count: Int
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    func body(content: Content) -> some View {
+        content.monospacedDigit()
+            .contentTransition(reduced ? .opacity : .numericText(value: Double(count)))
+            .animation(reduced ? Motion.fade : Motion.snappy, value: count)
+    }
+}
+
+struct StepOutcomeGlyph<Glyph: View>: View {
+    let status: ToolActivity.Status
+    @ViewBuilder let glyph: () -> Glyph
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    var body: some View {
+        ZStack {
+            glyph().opacity(status == .done ? 0 : 1)
+            GeometryReader { proxy in
+                let size = proxy.size
+                Path { path in
+                    path.move(to: CGPoint(x: size.width * 0.14, y: size.height * 0.53))
+                    path.addLine(to: CGPoint(x: size.width * 0.42, y: size.height * 0.76))
+                    path.addLine(to: CGPoint(x: size.width * 0.88, y: size.height * 0.23))
+                }
+                .trim(from: 0, to: reduced || status == .done ? 1 : 0)
+                .stroke(Ink.ink2, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                .opacity(status == .done ? 1 : 0)
+            }
+        }.animation(reduced ? Motion.fade : Motion.Work.check, value: status)
+    }
+}
+
+private struct StepShake: GeometryEffect {
+    var phase: CGFloat
+    var animatableData: CGFloat {
+        get { phase }
+        set { phase = newValue }
+    }
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        let p = phase - floor(phase)
+        return ProjectionTransform(CGAffineTransform(translationX: sin(p * .pi * 4) * (1 - p) * Motion.Work.shake, y: 0))
+    }
+}
+
+struct StepChangeFeedback: ViewModifier {
+    let status: ToolActivity.Status
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var phase: CGFloat = 0
+    func body(content: Content) -> some View {
+        content.modifier(StepShake(phase: reduced ? 0 : phase))
+            .onChange(of: status) { before, after in
+                if before == .running && after == .failed && !reduced {
+                    withAnimation(Motion.Work.failure) { phase += 1 }
+                }
+            }
+    }
 }

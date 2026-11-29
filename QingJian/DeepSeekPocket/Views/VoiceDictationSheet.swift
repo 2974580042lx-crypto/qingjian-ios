@@ -45,7 +45,7 @@ struct VoiceDictationSheet: View {
                 if mode == .oralDrill {
                     HStack(spacing: 6) {
                         Image(systemName: "graduationcap")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.system(size: SymbolSize.accessory, weight: .regular))
                             .foregroundStyle(Ink.seal)
                         Text(oralDrillBannerText)
                             .font(TypeScale.tiny)
@@ -54,15 +54,15 @@ struct VoiceDictationSheet: View {
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(Ink.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(.vertical, Space.s)
+                    .background(Ink.raised, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
                     .padding(.horizontal, 18)
                 }
 
                 // Editable live transcript area so minor homophones can be fixed in one tap
                 ZStack(alignment: .topLeading) {
                     TextEditor(text: $controller.transcript)
-                        .font(TypeScale.ui(16))
+                        .font(TypeScale.body)
                         .foregroundStyle(Ink.ink)
                         .scrollContentBackground(.hidden)
                         .padding(10)
@@ -70,7 +70,7 @@ struct VoiceDictationSheet: View {
                         Text(mode == .oralDrill
                              ? "对着手机直接口述背诵答案（例如：两税法背景、内容与影响），说完点「发给 Sermo 判分」…"
                              : "对着手机说话，识别后的文字会实时出现在这里，也可以手动微调…")
-                            .font(TypeScale.ui(15))
+                            .font(TypeScale.note)
                             .foregroundStyle(Ink.ink3)
                             .padding(.horizontal, 15)
                             .padding(.vertical, 18)
@@ -78,12 +78,11 @@ struct VoiceDictationSheet: View {
                     }
                 }
                 .frame(minHeight: 118, maxHeight: 180)
-                .background(Color.adaptive(light: 0xF6F6F5, dark: 0x202020), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Ink.line, lineWidth: 0.8))
+                .background(Color.adaptive(light: 0xF6F6F5, dark: 0x202020), in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
                 .padding(.horizontal, 18)
 
                 if let error = controller.errorMessage {
-                    VStack(spacing: 8) {
+                    VStack(spacing: Space.s) {
                         Text(error)
                             .font(TypeScale.caption)
                             .foregroundStyle(.red)
@@ -137,7 +136,7 @@ struct VoiceDictationSheet: View {
                     .frame(width: 92, height: 84)
                     .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressFeedback)
                 .accessibilityLabel(controller.isListening ? "停止语音收音" : "开始语音收音")
 
                 // Bottom action row
@@ -150,8 +149,8 @@ struct VoiceDictationSheet: View {
                             .font(TypeScale.ui(14.5, weight: .medium))
                             .foregroundStyle(Ink.ink2)
                             .frame(height: 44)
-                            .padding(.horizontal, 16)
-                            .background(Ink.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .padding(.horizontal, Space.l)
+                            .background(Ink.raised, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
                     }
                     .buttonStyle(.pressFeedback)
                     .disabled(cleanTranscript.isEmpty)
@@ -168,8 +167,7 @@ struct VoiceDictationSheet: View {
                             .foregroundStyle(Ink.ink)
                             .frame(maxWidth: .infinity)
                             .frame(height: 44)
-                            .background(Ink.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Ink.line, lineWidth: 0.8))
+                            .background(Ink.raised, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
                     }
                     .buttonStyle(.pressFeedback)
                     .disabled(cleanTranscript.isEmpty)
@@ -186,13 +184,13 @@ struct VoiceDictationSheet: View {
                             .foregroundStyle(Ink.onSeal)
                             .frame(maxWidth: .infinity)
                             .frame(height: 44)
-                            .background(cleanTranscript.isEmpty ? Ink.line : Ink.seal, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .background(cleanTranscript.isEmpty ? Ink.line : Ink.seal, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
                     }
                     .buttonStyle(.pressFeedback)
                     .disabled(cleanTranscript.isEmpty || !store.canChat)
                 }
                 .padding(.horizontal, 18)
-                .padding(.bottom, 12)
+                .padding(.bottom, Space.m)
             }
             .background(Ink.paper.ignoresSafeArea())
             .navigationTitle(mode == .oralDrill ? "口述抽背" : "语音输入")

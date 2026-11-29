@@ -31,7 +31,7 @@ struct UsageCalendarView: View {
                 Text("多")
             }.font(TypeScale.ui(10)).foregroundStyle(Ink.ink3)
             let day = ledger.day(selected, calendar: calendar)
-            HStack(spacing: 8) {
+            HStack(spacing: Space.s) {
                 Text(selected.formatted(.dateTime.month().day().weekday(.abbreviated))).fontWeight(.semibold)
                 if day.cost > 0 {
                     Text("\(day.tokens.formatted()) tokens · \(Pricing.label(day.cost)) · \(day.requests) 次").foregroundStyle(Ink.ink2)
@@ -39,7 +39,7 @@ struct UsageCalendarView: View {
                     Text("\(day.tokens.formatted()) tokens · \(day.requests) 次").foregroundStyle(Ink.ink2)
                 }
             }
-            .font(TypeScale.ui(13)).monospacedDigit()
+            .font(TypeScale.caption).monospacedDigit()
             .padding(.top, 10).overlay(alignment: .top) { InkRule() }
             .accessibilityIdentifier("usage-selected-day")
             HStack(alignment: .top) {
@@ -56,7 +56,7 @@ struct UsageCalendarView: View {
                     Label("查看明细与导出", systemImage: "list.bullet.rectangle")
                         .font(TypeScale.ui(14, weight: .semibold))
                 }
-                .padding(.top, 4)
+                .padding(.top, Space.xs)
             }
         }
         .padding(.vertical, 6)
@@ -70,7 +70,7 @@ struct UsageCalendarView: View {
         let starts = (0..<weeks).compactMap { calendar.date(byAdding: .day, value: -7 * (weeks - 1 - $0), to: thisWeek) }
         let peak = starts.flatMap { start in (0..<7).compactMap { calendar.date(byAdding: .day, value: $0, to: start) } }
             .map { ledger.day($0, calendar: calendar).tokens }.max() ?? 0
-        return VStack(alignment: .leading, spacing: 4) {
+        return VStack(alignment: .leading, spacing: Space.xs) {
             HStack(spacing: gap) {
                 Color.clear.frame(width: labelWidth - gap, height: 12)
                 ForEach(Array(starts.enumerated()), id: \.offset) { index, start in
@@ -259,7 +259,7 @@ struct UsageDetailsView: View {
                 LabeledContent("实际输出（含思考）", value: "\(gptOutput.formatted()) tokens")
                 LabeledContent("折算等效输出参考", value: "\(total.chatGPTEquivalentOutputTokens.formatted()) tokens")
                 Link("去 ChatGPT 官网查看实时周额度", destination: URL(string: "https://chatgpt.com/settings/usage")!)
-                    .font(TypeScale.ui(14.5))
+                    .font(TypeScale.note)
             } header: { Text("ChatGPT 订阅（\(period.rawValue)）") } footer: {
                 Text("缓存命中的算力开销通常只有普通输入的约 1 折，实际最吃额度的是输出与深度思考。「折算等效输出参考」按缓存 0.1×、新输入 0.25×、输出 1× 粗略折算，方便你直观感受聊天在周额度里占多少分量；精确剩余百分比请以官网为准。")
             }

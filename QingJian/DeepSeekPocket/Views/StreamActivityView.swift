@@ -20,8 +20,9 @@ struct StreamActivityView: View {
                 TimelineView(.periodic(from: .now, by: 1)) { timeline in
                     let seconds = max(0, Int(timeline.date.timeIntervalSince(message.createdAt)))
                     VStack(alignment: .leading, spacing: 7) {
-                        HStack(spacing: 8) {
-                            ThinkingMark(live: true, size: 14)
+                        HStack(spacing: Space.s) {
+                            ThinkingMark(live: true, size: Motion.Flower.working)
+                                .modifier(FlowerLanding(id: message.id))
                             HStack(spacing: 0) {
                                 Text(currentPhase.title).shimmering()
                                 Text(" · ")
@@ -49,7 +50,7 @@ struct StreamActivityView: View {
             }
         }
         .foregroundStyle(Ink.ink3)
-        .padding(.vertical, 4)
+        .padding(.vertical, Space.xs)
         .animation(Motion.fade.motionSafe, value: currentPhase == .answering)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(currentPhase.title)

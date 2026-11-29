@@ -12,7 +12,7 @@ struct StudyReviewView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: Space.l) {
                     if let issue { Text(issue).foregroundStyle(.red) }
                     if let presentation {
                         if kind == "weekly" {
@@ -26,7 +26,7 @@ struct StudyReviewView: View {
                                 .font(TypeScale.caption).foregroundStyle(Ink.ink3)
                         }
                     }
-                }.padding(20)
+                }.padding(Space.roomy)
             }
             .background(Ink.groupedBg.ignoresSafeArea()).foregroundStyle(Ink.ink)
             .navigationTitle(kind == "voice" ? "今日语音复习" : "本周周报").navigationBarTitleDisplayMode(.inline)

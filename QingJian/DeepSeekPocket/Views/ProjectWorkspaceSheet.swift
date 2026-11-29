@@ -7,6 +7,7 @@ import UIKit
 /// 3. 记忆与指令 (Project long-term memory + instructions, completely separate from raw source docs & outputs)
 @MainActor
 struct ProjectWorkspaceSheet: View {
+    @Namespace private var deliverableZoom
     @StateObject private var systemPickers = DocumentPicker()
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
@@ -79,8 +80,8 @@ struct ProjectWorkspaceSheet: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
+                    .padding(.horizontal, Space.l)
+                    .padding(.top, Space.s)
                     .padding(.bottom, 10)
                     .background(Ink.groupedBg)
                 }
@@ -109,31 +110,33 @@ struct ProjectWorkspaceSheet: View {
                             chooseLibraryFiles(projectID: pid)
                         } label: {
                             Image(systemName: "doc.badge.plus")
-                                .font(.system(size: 15, weight: .regular))
+                                .font(.system(size: SymbolSize.inline, weight: .regular))
                         }
                         .disabled(importing)
                         .accessibilityLabel("导入文献到检索库")
                     }
                 }
             }
-            .sheet(item: $selectedDeliverable) { item in
+            .environment(\.chatZoomSpace, deliverableZoom)
+        .sheet(item: $selectedDeliverable) { item in
                 DeliverableDetailSheet(deliverable: item) { target in
                     selectedDeliverable = nil
                     dismiss()
                     onReviseDeliverable?(target)
                 }
                 .environmentObject(store)
+                .zoomDestination(ChatZoomSource.deliverable(item.id), in: deliverableZoom)
             }
             .sheet(item: $previewingLibraryDoc) { item in
                 NavigationStack {
                     ScrollView {
                         Text(item.content.isEmpty ? "（暂无内容）" : item.content)
-                            .font(TypeScale.ui(14.5))
+                            .font(TypeScale.note)
                             .foregroundStyle(Ink.ink)
                             .lineSpacing(5)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(16)
+                            .padding(Space.l)
                     }
                     .background(Ink.paper.ignoresSafeArea())
                     .navigationTitle(item.title)
@@ -164,7 +167,7 @@ struct ProjectWorkspaceSheet: View {
                 Section {
                     VStack(spacing: 10) {
                         Image(systemName: "doc.text.magnifyingglass")
-                            .font(.system(size: 24, weight: .light))
+                            .font(.system(size: 24, weight: .regular))
                             .foregroundStyle(Ink.ink2)
                             .frame(width: 52, height: 52)
                             .background(Ink.raised, in: Circle())
@@ -172,7 +175,7 @@ struct ProjectWorkspaceSheet: View {
                             .font(TypeScale.ui(15.5, weight: .medium))
                             .foregroundStyle(Ink.ink)
                         Text("聊天时只要让 Sermo 输出 Word（含真实圆圈页下注）、Excel 表格、排版 PDF、交互网页或 Markdown 稿件，都会自动归档在这里，并保留 v1 / v2 / v3 历史版本。")
-                            .font(TypeScale.ui(13.5))
+                            .font(TypeScale.caption)
                             .foregroundStyle(Ink.ink3)
                             .multilineTextAlignment(.center)
                             .lineSpacing(4)
@@ -212,12 +215,12 @@ struct ProjectWorkspaceSheet: View {
         List {
             if let pid = project?.id {
                 Section {
-                    HStack(spacing: 8) {
+                    HStack(spacing: Space.s) {
                         Image(systemName: "magnifyingglass")
-                            .font(.system(size: 14, weight: .regular))
+                            .font(.system(size: SymbolSize.inline, weight: .regular))
                             .foregroundStyle(Ink.ink3)
                         TextField("即时全文检索项目文献（支持精确词句）", text: $searchQuery)
-                            .font(TypeScale.ui(15))
+                            .font(TypeScale.note)
                             .submitLabel(.search)
                             .onChange(of: searchQuery) { _, value in
                                 runSearch(projectID: pid, query: value)
@@ -230,7 +233,7 @@ struct ProjectWorkspaceSheet: View {
                                 Image(systemName: "xmark.circle.fill")
                                     .foregroundStyle(Ink.ink3)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.pressFeedback)
                         }
                     }
                     .padding(.vertical, 2)
@@ -280,7 +283,7 @@ struct ProjectWorkspaceSheet: View {
                                     }
                                     .padding(.vertical, 3)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.pressFeedback)
                             }
                         }
                     }
@@ -333,7 +336,7 @@ struct ProjectWorkspaceSheet: View {
                                 let preview = store.readLibrarySection(projectID: pid, documentID: doc.id, chunkIndex: 0, window: 3)
                                 previewingLibraryDoc = LibrarySectionPreview(id: doc.id, title: doc.name, content: preview)
                             } label: {
-                                HStack(spacing: 12) {
+                                HStack(spacing: Space.m) {
                                     ClaudeIconBadge(systemName: "book.closed", color: Ink.ink2, size: 16)
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(doc.name)
@@ -346,12 +349,12 @@ struct ProjectWorkspaceSheet: View {
                                     }
                                     Spacer()
                                     Image(systemName: "chevron.right")
-                                        .font(.system(size: 11, weight: .medium))
+                                        .font(.system(size: SymbolSize.accessory, weight: .regular))
                                         .foregroundStyle(Ink.ink3.opacity(0.65))
                                 }
                                 .padding(.vertical, 3)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.pressFeedback)
                             .swipeActions(edge: .trailing) {
                                 Button("移除", role: .destructive) {
                                     store.deleteLibraryDocument(projectID: pid, documentID: doc.id)
@@ -395,11 +398,11 @@ struct ProjectWorkspaceSheet: View {
                     Button {
                         editingInstructions = true
                     } label: {
-                        HStack(spacing: 12) {
+                        HStack(spacing: Space.m) {
                             ClaudeIconBadge(systemName: "text.alignleft", color: Ink.ink2, size: 16)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("项目工作指令")
-                                    .font(TypeScale.ui(15.5))
+                                    .font(TypeScale.note)
                                     .foregroundStyle(Ink.ink)
                                 let trimmed = proj.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
                                 Text(trimmed.isEmpty ? "未填写 · 点击设定文风、格式与固定要求" : String(trimmed.prefix(48)))
@@ -409,11 +412,11 @@ struct ProjectWorkspaceSheet: View {
                             }
                             Spacer()
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 11, weight: .medium))
+                                .font(.system(size: SymbolSize.accessory, weight: .regular))
                                 .foregroundStyle(Ink.ink3.opacity(0.65))
                         }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressFeedback)
                 }
                 .claudeCardRow()
 
@@ -425,7 +428,7 @@ struct ProjectWorkspaceSheet: View {
                             ProjectMemoryView(projectID: proj.id)
                         }
                     } label: {
-                        HStack(spacing: 12) {
+                        HStack(spacing: Space.m) {
                             ClaudeIconBadge(
                                 systemName: proj.studySubject != nil ? "graduationcap" : "brain",
                                 color: proj.studySubject != nil ? Ink.seal : Ink.ink2,
@@ -433,7 +436,7 @@ struct ProjectWorkspaceSheet: View {
                             )
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(proj.studySubject != nil ? "学习档案与进度" : "项目跨对话备忘")
-                                    .font(TypeScale.ui(15.5))
+                                    .font(TypeScale.note)
                                     .foregroundStyle(Ink.ink)
                                 Text("你说过、以后还用得上的事")
                                     .font(TypeScale.tiny)

@@ -95,7 +95,7 @@ struct ProfileAvatar: View {
                 }
             }
         }.frame(width: size, height: size).clipShape(Circle())
-            .overlay(Circle().stroke(Ink.line, lineWidth: 0.5))
+            .overlay(Circle().stroke(Ink.line, lineWidth: SurfaceStyle.rule))
     }
 }
 
@@ -117,11 +117,11 @@ struct ProfileEditor: View {
                     HStack {
                         Spacer()
                         PhotosPicker(selection: $selection, matching: .images) { [avatar, loading] in
-                            VStack(spacing: 12) {
+                            VStack(spacing: Space.m) {
                                 ProfileAvatar(image: avatar.flatMap(UIImage.init(data:)), size: 96)
                                 Text(loading ? "正在读取…" : "更换头像").font(TypeScale.label)
                             }.padding(.vertical, 14)
-                        }.buttonStyle(.plain).disabled(loading)
+                        }.buttonStyle(.pressFeedback).disabled(loading)
                         Spacer()
                     }
                 }.listRowBackground(Color.clear)

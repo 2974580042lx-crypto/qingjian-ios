@@ -10,6 +10,7 @@ struct AgentTimelineTarget: Identifiable, Equatable {
 /// Frameless grey text + inline chevron immediately after text; tapping opens `AgentWorkingTimelineSheet`.
 @MainActor
 struct AgentWorkingSummaryRow: View {
+    @Environment(\.chatZoomSpace) private var zoomSpace
     let record: AgentRunRecord
     let toolItems: [ToolActivity]
     let signInDrive: () -> Void
@@ -28,7 +29,7 @@ struct AgentWorkingSummaryRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: Space.s) {
             Button {
                 Haptic.tap()
                 openTimeline()
@@ -36,25 +37,30 @@ struct AgentWorkingSummaryRow: View {
                 HStack(alignment: .center, spacing: 7) {
                     // 1.47: while it works, the flower breathes and light passes over the step
                     // it is on; each new step crossfades in rather than replacing the last.
-                    if record.isActive {
+                    if let step = record.steps.last(where: { $0.kind == .event }) {
+                        StepOutcomeGlyph(status: step.status) {
+                            ThinkingMark(live: record.phase == .running && step.status == .running, size: 13)
+                        }.frame(width: 13, height: 13)
+                    } else if record.isActive {
                         ThinkingMark(live: record.phase == .running, size: 13)
-                            .transition(.pop)
                     }
                     Text(record.summaryLine)
                         .font(.system(size: 15, weight: .regular))
                         .foregroundStyle(Ink.ink3)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                        .contentTransition(.opacity)
+                        .contentTransition(!Motion.reduced && record.steps.last?.icon == .search ? .numericText() : .opacity)
                         .shimmering(record.phase == .running)
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(.system(size: SymbolSize.accessory, weight: .regular))
                         .foregroundStyle(Ink.ink3.opacity(0.85))
                 }
                 .padding(.vertical, 2)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.pressFeedback)
+            .zoomSource(ChatZoomSource.timeline(record.messageID), in: zoomSpace)
+            .modifier(StepChangeFeedback(status: record.steps.last?.status ?? .done))
             .animation(Motion.fade.motionSafe, value: record.summaryLine)
             .animation(Motion.snappy.motionSafe, value: record.isActive)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -84,7 +90,7 @@ struct AgentWorkingSummaryRow: View {
             }
 
             ForEach(Array(studyExcerpts.enumerated()), id: \.offset) { _, excerpt in
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: Space.s) {
                     Text("资料原文 · " + excerpt.title)
                         .font(TypeScale.caption.weight(.medium))
                         .foregroundStyle(Ink.seal)
@@ -97,7 +103,7 @@ struct AgentWorkingSummaryRow: View {
                         .foregroundStyle(Ink.ink3)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, 12)
+                .padding(.leading, Space.m)
                 .overlay(alignment: .leading) {
                     Rectangle().fill(Ink.line).frame(width: 2)
                 }
@@ -119,7 +125,7 @@ struct AgentWorkingTimelineSheet: View {
     @State private var expandedIDs: Set<String> = []
     @State private var livePulse = false
 
-    private static let sheetSurface = Color.adaptive(light: 0xFAFAFA, dark: 0x1F1F1F)
+    private static var sheetSurface: Color { Ink.sheet }
     private static let axisLineColor = Color.adaptive(light: 0xDDDDDB, dark: 0x3C3C3A)
     private static let dotColor = Color.adaptive(light: 0x8C8C89, dark: 0x8E8E8B)
 
@@ -173,8 +179,11 @@ struct AgentWorkingTimelineSheet: View {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
                         timelineRow(step: step, isLast: index == steps.count - 1)
+                            .modifier(StepChangeFeedback(status: step.status))
+                            .transition(reduceMotion ? .opacity : .offset(y: Motion.Work.rise).combined(with: .opacity))
                     }
                 }
+                .animation(reduceMotion ? Motion.fade : Motion.snappy, value: steps.map(\.id))
                 .padding(.horizontal, 22)
                 .padding(.top, 6)
                 .padding(.bottom, 32)
@@ -187,21 +196,8 @@ struct AgentWorkingTimelineSheet: View {
     }
 
     private func headerBar(record: AgentRunRecord) -> some View {
-        HStack(spacing: 12) {
-            Button {
-                Haptic.tap()
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Ink.ink)
-                    .frame(width: 38, height: 38)
-                    .background(Ink.card, in: Circle())
-                    .overlay(Circle().stroke(Ink.line, lineWidth: 0.8))
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.pressFeedback)
-            .accessibilityLabel("关闭工作过程")
+        HStack(spacing: Space.m) {
+            ClaudeSheetCloseButton(label: "关闭工作过程") { dismiss() }
 
             Text(record.sheetHeaderTitle)
                 .font(.system(size: 17, weight: .semibold))
@@ -211,7 +207,7 @@ struct AgentWorkingTimelineSheet: View {
             Spacer(minLength: 4)
 
             if isLiveRunForThisMessage {
-                HStack(spacing: 16) {
+                HStack(spacing: Space.l) {
                     Button {
                         Haptic.tap()
                         if store.isAgentPaused {
@@ -223,7 +219,7 @@ struct AgentWorkingTimelineSheet: View {
                         Text(store.isAgentPaused ? "继续" : "暂停")
                             .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(Ink.ink2)
-                            .padding(.vertical, 4)
+                            .padding(.vertical, Space.xs)
                     }
                     .buttonStyle(.pressFeedback)
 
@@ -234,13 +230,13 @@ struct AgentWorkingTimelineSheet: View {
                         Text("停止")
                             .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(Ink.seal)
-                            .padding(.vertical, 4)
+                            .padding(.vertical, Space.xs)
                     }
                     .buttonStyle(.pressFeedback)
                 }
             }
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, Space.roomy)
         .padding(.top, 14)
         .padding(.bottom, 14)
     }
@@ -254,7 +250,11 @@ struct AgentWorkingTimelineSheet: View {
         HStack(alignment: .top, spacing: 14) {
             // Strict single X-axis column (width: 20pt, centered on x = 10pt)
             VStack(spacing: 0) {
-                axisMarker(for: step, isActivelyRunning: isActivelyRunning)
+                if step.kind == .event {
+                    StepOutcomeGlyph(status: step.status) {
+                        axisMarker(for: step, isActivelyRunning: isActivelyRunning)
+                    }.frame(width: 16, height: 20)
+                } else { axisMarker(for: step, isActivelyRunning: isActivelyRunning) }
                 if !isLast {
                     Rectangle()
                         .fill(Self.axisLineColor)
@@ -286,21 +286,26 @@ struct AgentWorkingTimelineSheet: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
 
                             Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                                .font(.system(size: 11.5, weight: .medium))
+                                .font(.system(size: SymbolSize.accessory, weight: .regular))
                                 .foregroundStyle(Ink.ink3.opacity(0.65))
                                 .padding(.top, 5)
                         }
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressFeedback)
                 } else {
                     Text(step.text)
+                        .contentTransition(!reduceMotion && step.icon == .search ? .numericText() : .opacity)
+                        .animation(Motion.fade, value: step.text)
                         .font(.system(size: 16.5, weight: isActivelyRunning ? .medium : .regular))
                         .foregroundStyle(primaryTextColor(for: step))
                         .lineSpacing(4)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
+                if let job = store.fileWork.jobs[step.id], job.message == target.messageID {
+                    WorkProgressLine(fraction: job.fraction)
+                }
                 if isExpanded, let tech = step.tech, !tech.isEmpty {
                     Text(tech)
                         .font(.system(size: 13.5, weight: .regular))
@@ -328,10 +333,10 @@ struct AgentWorkingTimelineSheet: View {
             Circle()
                 .fill(Self.dotColor)
                 .frame(width: 6.5, height: 6.5)
-                .padding(.top, 8)
+                .padding(.top, Space.s)
         } else if step.kind == .live || isActivelyRunning {
             ThinkingMark(live: !store.isAgentPaused, size: 13)
-                .padding(.top, 4)
+                .padding(.top, Space.xs)
         } else {
             AgentTimelineEventGlyph(kind: step.icon ?? .task)
                 .foregroundStyle(primaryGlyphColor(for: step))

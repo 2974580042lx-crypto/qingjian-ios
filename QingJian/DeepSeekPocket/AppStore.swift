@@ -9,6 +9,7 @@ final class AppStore: ObservableObject {
     @Published private(set) var settings = AppSettings()
     @Published private(set) var apiKey = ""
     @Published private(set) var generatingThreadID: UUID?
+    let fileWork = FileWorkDisplay()
     @Published private(set) var generationProgress: ChatStreamProgress?
     @Published private(set) var lastConnectionDiagnostic: String?
     @Published var errorMessage: String?
@@ -2742,7 +2743,7 @@ final class AppStore: ObservableObject {
         let perform: () async throws -> String
         // 1.48 file tools: run in place of `perform`, reporting how far they have got (shown as
         // the step's title) and returning the files they made, renamed or deleted.
-        var files: ((@escaping @Sendable (String) async -> Void) async throws -> FileToolResult)? = nil
+        var files: ((@escaping @Sendable (FileJobUpdate) async -> Void) async throws -> FileToolResult)? = nil
         // Long jobs keep the screen on, so the phone does not lock and pause them.
         var keepsAwake = false
     }
@@ -2854,7 +2855,11 @@ final class AppStore: ObservableObject {
                                 perform: { throw ToolError.disabledTool(call.name) },
                                 files: { report in
                                     let root = try SermoFiles.root()
-                                    return try await FileToolRunner(root: root, report: report).run(action)
+                                    return try await FileToolRunner(
+                                        root: root,
+                                        report: { await report(FileJobUpdate(text: $0)) },
+                                        progress: { await report(FileJobUpdate(text: $0, fraction: $1)) }
+                                    ).run(action)
                                 },
                                 keepsAwake: action.isLong)
         }
@@ -2914,20 +2919,27 @@ final class AppStore: ObservableObject {
 
     /// Runs a file tool: its progress becomes the step's title while it works, the screen stays
     /// on for long jobs, and the files it made, renamed or deleted are noted for their cards.
-    private func runFileTool(_ files: (@escaping @Sendable (String) async -> Void) async throws -> FileToolResult,
+    private func runFileTool(_ files: (@escaping @Sendable (FileJobUpdate) async -> Void) async throws -> FileToolResult,
                              keepsAwake: Bool, step: ToolActivity, threadID: UUID, answerID: UUID) async throws -> FileToolResult {
         let gate = ToolProgressGate()
         let screenWasKeptOn = UIApplication.shared.isIdleTimerDisabled
-        if keepsAwake { UIApplication.shared.isIdleTimerDisabled = true }
+        if keepsAwake {
+            UIApplication.shared.isIdleTimerDisabled = true
+            fileWork.begin(step: step, thread: threadID, message: answerID)
+        }
         defer {
             gate.open = false
-            if keepsAwake { UIApplication.shared.isIdleTimerDisabled = screenWasKeptOn }
+            if keepsAwake {
+                fileWork.end(step.id)
+                UIApplication.shared.isIdleTimerDisabled = screenWasKeptOn
+            }
         }
         let outcome = try await files { [weak self] progress in
             await MainActor.run {
                 guard gate.open, let store = self else { return }
                 var running = step
-                running.title = progress
+                guard store.fileWork.accept(progress, for: step.id) else { return }
+                running.title = progress.text
                 store.record(running, threadID: threadID, answerID: answerID)
             }
         }
@@ -2940,11 +2952,13 @@ final class AppStore: ObservableObject {
         guard let root = try? SermoFiles.root() else { return }
         for move in outcome.moves { savedFileLedger.moved(from: move.from, to: move.to) }
         for path in outcome.removed { savedFileLedger.removed(path) }
-        savedFileLedger.add(outcome.saved.map { url in
+        let newFiles = outcome.saved.map { url in
             SavedFile(id: UUID(), threadID: threadID, messageID: answerID,
                       relativePath: SermoFiles.relativePath(of: url, in: root),
                       byteCount: SermoFiles.size(of: url), createdAt: Date())
-        })
+        }
+        savedFileLedger.add(newFiles)
+        fileWork.noteLanding(newFiles.map(\.id))
         if !outcome.saved.isEmpty || !outcome.moves.isEmpty || !outcome.removed.isEmpty {
             workspaceRevision += 1
         }
@@ -3014,7 +3028,11 @@ final class AppStore: ObservableObject {
         guard let ti = threads.firstIndex(where: { $0.id == threadID }),
               let mi = threads[ti].messages.firstIndex(where: { $0.id == answerID }) else { return }
         var list = threads[ti].messages[mi].toolActivity ?? []
-        if let index = list.firstIndex(where: { $0.id == activity.id }) { list[index] = activity } else { list.append(activity) }
+        if let index = list.firstIndex(where: { $0.id == activity.id }) {
+            if list[index].status == .running, activity.status == .failed, activeThreadID == threadID,
+               UIApplication.shared.applicationState == .active, !isHidden(threads[ti]) { Haptic.tap() }
+            list[index] = activity
+        } else { list.append(activity) }
         threads[ti].messages[mi].toolActivity = list
 
         var run = agentRunStore.record(for: answerID) ?? AgentRunRecord(

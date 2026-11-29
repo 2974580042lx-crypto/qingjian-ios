@@ -128,40 +128,40 @@ struct ArtifactCardView: View {
             Haptic.tap()
             open()
         } label: {
-            HStack(spacing: 12) {
+            HStack(spacing: Space.m) {
                 Image(systemName: iconName)
-                    .font(.system(size: 16, weight: .regular))
+                    .font(.system(size: SymbolSize.inline, weight: .regular))
                     .foregroundStyle(Ink.ink2)
                     .frame(width: 38, height: 38)
-                    .background(Ink.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .background(Ink.raised, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
                 VStack(alignment: .leading, spacing: 2.5) {
                     Text(title)
                         .font(TypeScale.ui(15, weight: .medium))
                         .foregroundStyle(Ink.ink)
                         .lineLimit(1)
                     Text(subtitle)
-                        .font(TypeScale.ui(12.5))
+                        .font(TypeScale.caption)
                         .foregroundStyle(Ink.ink3)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 8)
-                HStack(spacing: 4) {
+                HStack(spacing: Space.xs) {
                     Text(actionHint)
                         .font(TypeScale.ui(13, weight: .medium))
                         .foregroundStyle(Ink.ink2)
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: SymbolSize.accessory, weight: .regular))
                         .foregroundStyle(Ink.ink3.opacity(0.75))
                 }
             }
             .padding(.horizontal, 13)
             .padding(.vertical, 11)
-            .background(Ink.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background(Ink.card, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(Ink.line, lineWidth: 0.7)
+                RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+                    .stroke(Ink.line, lineWidth: SurfaceStyle.rule)
             )
-            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
         }
         .buttonStyle(.pressFeedback)
     }
@@ -234,7 +234,7 @@ struct ArtifactPreviewSheet: View {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if case .web = artifact, mode == .preview {
                         Button { reloadToken = UUID() } label: {
-                            Image(systemName: "arrow.clockwise").font(.system(size: 14.5, weight: .regular))
+                            Image(systemName: "arrow.clockwise").font(.system(size: SymbolSize.inline, weight: .regular))
                         }
                         .accessibilityLabel("重新加载预览")
                     }
@@ -243,13 +243,14 @@ struct ArtifactPreviewSheet: View {
                     }
                     .accessibilityLabel("复制全部")
                     Button { exportArtifact() } label: {
-                        Image(systemName: "square.and.arrow.up").font(.system(size: 14.5, weight: .regular))
+                        Image(systemName: "square.and.arrow.up").font(.system(size: SymbolSize.inline, weight: .regular))
                     }
                     .accessibilityLabel("导出文件")
                 }
             }
         }
         .tint(Ink.ink)
+        .presentationDragIndicator(.visible)
         .sheet(isPresented: Binding(get: { exportURL != nil }, set: { if !$0 { exportURL = nil } }), onDismiss: cleanupExportFile) {
             if let url = exportURL { ShareSheet(items: [url]) }
         }
@@ -266,7 +267,7 @@ struct ArtifactPreviewSheet: View {
                 .font(.system(size: 13, design: .monospaced))
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16)
+                .padding(Space.l)
         }
         .background(Ink.paper.ignoresSafeArea())
     }
@@ -358,12 +359,12 @@ struct WebSourcesSheet: View {
                                             .frame(width: 18, height: 18)
                                             .background(Ink.raised, in: Circle())
                                         Text(url.host ?? source.url)
-                                            .font(TypeScale.ui(12))
+                                            .font(TypeScale.caption)
                                             .foregroundStyle(Ink.ink3)
                                             .lineLimit(1)
                                         Spacer()
                                         Image(systemName: "arrow.up.right")
-                                            .font(.system(size: 11, weight: .medium))
+                                            .font(.system(size: SymbolSize.accessory, weight: .regular))
                                             .foregroundStyle(Ink.ink3.opacity(0.7))
                                     }
                                     Text(source.title)
@@ -372,12 +373,12 @@ struct WebSourcesSheet: View {
                                         .lineLimit(2)
                                     if !source.snippet.isEmpty {
                                         Text(source.snippet)
-                                            .font(TypeScale.ui(13))
+                                            .font(TypeScale.caption)
                                             .foregroundStyle(Ink.ink2)
                                             .lineLimit(3)
                                     }
                                 }
-                                .padding(.vertical, 4)
+                                .padding(.vertical, Space.xs)
                             }
                         }
                     }
@@ -395,6 +396,11 @@ struct WebSourcesSheet: View {
             }
             .claudeGroupedListStyle()
             .navigationTitle("联网来源 · \(sources.count)")
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Text("联网来源 · \(sources.count)").modifier(SourceCountMotion(count: sources.count))
+                }
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -412,13 +418,14 @@ struct WebSourcesSheet: View {
 /// "Save to Photos" without storing into chat persistence or cloud backups.
 @MainActor
 struct GeneratedImagesGalleryView: View {
+    @Namespace private var galleryZoom
     let urls: [URL]
     @State private var fullScreenURL: URL?
     @State private var savedURLs: Set<URL> = []
     @State private var saveError: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: Space.s) {
             ForEach(urls, id: \.self) { url in
                 if let uiImage = UIImage(contentsOfFile: url.path) {
                     ZStack(alignment: .bottomTrailing) {
@@ -427,20 +434,21 @@ struct GeneratedImagesGalleryView: View {
                                 .resizable()
                                 .scaledToFit()
                                 .frame(maxWidth: .infinity, maxHeight: 360)
-                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .clipShape(RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
                                 .overlay(
-                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                        .stroke(Ink.line, lineWidth: 0.6)
+                                    RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+                                        .stroke(Ink.line, lineWidth: SurfaceStyle.rule)
                                 )
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.pressFeedback)
+                    .zoomSource(url, in: galleryZoom)
 
                         Button {
                             saveImage(url)
                         } label: {
                             HStack(spacing: 5) {
                                 Image(systemName: savedURLs.contains(url) ? "checkmark" : "square.and.arrow.down")
-                                    .font(.system(size: 12, weight: .semibold))
+                                    .font(.system(size: SymbolSize.accessory, weight: .regular))
                                 Text(savedURLs.contains(url) ? "已存相册" : "存相册")
                                     .font(.system(size: 13, weight: .medium))
                             }
@@ -465,7 +473,7 @@ struct GeneratedImagesGalleryView: View {
                         .resizable()
                         .scaledToFit()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(Color.black.ignoresSafeArea())
+                        .background(Color(white: 0.06).ignoresSafeArea())
                         .toolbar {
                             ToolbarItem(placement: .topBarLeading) {
                                 Button("关闭") { fullScreenURL = nil }.foregroundStyle(.white)
@@ -477,6 +485,7 @@ struct GeneratedImagesGalleryView: View {
                         }
                         .toolbarBackground(.hidden, for: .navigationBar)
                 }
+                .zoomDestination(url, in: galleryZoom)
             }
         }
         .alert("未能保存到相册", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {

@@ -84,14 +84,14 @@ struct AddToChatSheet: View {
                 subHeader(title: page.title)
                 ScrollView {
                     subPageContent(for: page)
-                        .padding(.horizontal, 16)
+                        .padding(.horizontal, Space.l)
                         .padding(.bottom, 32)
                 }
             } else {
                 mainHeader
                 ScrollView {
                     mainBody
-                        .padding(.horizontal, 16)
+                        .padding(.horizontal, Space.l)
                         .padding(.bottom, 32)
                 }
             }
@@ -113,11 +113,11 @@ struct AddToChatSheet: View {
                 dismiss()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 14.5, weight: .semibold))
+                    .font(.system(size: SymbolSize.inline, weight: .regular))
                     .foregroundStyle(Ink.ink)
                     .frame(width: 40, height: 40)
                     .background(Ink.card, in: Circle())
-                    .overlay(Circle().stroke(Ink.line, lineWidth: 0.8))
+                    .overlay(Circle().stroke(Ink.line, lineWidth: SurfaceStyle.rule))
                     .contentShape(Circle())
             }
             .buttonStyle(.pressFeedback)
@@ -131,7 +131,7 @@ struct AddToChatSheet: View {
 
             Color.clear.frame(width: 40, height: 40)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, Space.l)
         .padding(.top, 14)
         .padding(.bottom, 14)
     }
@@ -145,17 +145,17 @@ struct AddToChatSheet: View {
                     subPageNotice = nil
                 }
             } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: Space.xs) {
                     Image(systemName: "chevron.left")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: SymbolSize.inline, weight: .regular))
                     Text("返回")
                         .font(.system(size: 15, weight: .medium))
                 }
                 .foregroundStyle(Ink.ink)
-                .padding(.horizontal, 12)
+                .padding(.horizontal, Space.m)
                 .frame(height: 38)
                 .background(Ink.card, in: Capsule())
-                .overlay(Capsule().stroke(Ink.line, lineWidth: 0.8))
+                .overlay(Capsule().stroke(Ink.line, lineWidth: SurfaceStyle.rule))
                 .contentShape(Capsule())
             }
             .buttonStyle(.pressFeedback)
@@ -168,7 +168,7 @@ struct AddToChatSheet: View {
 
             Color.clear.frame(width: 66, height: 38)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, Space.l)
         .padding(.top, 14)
         .padding(.bottom, 14)
     }
@@ -176,7 +176,7 @@ struct AddToChatSheet: View {
     // MARK: - Main Sheet Content (1:1 Match to Claude iOS Screenshots 3 & 4)
 
     private var mainBody: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: Space.m) {
             // 1. Top 3 Equal-Width Large Rounded Action Tiles: 相机 | 照片 | 文件
             HStack(spacing: 10) {
                 topActionTile(title: "相机", symbol: "camera", id: "chat-add-camera", disabled: remainingPhotoSlots <= 0) {
@@ -197,7 +197,7 @@ struct AddToChatSheet: View {
             } label: {
                 HStack(spacing: 13) {
                     Image(systemName: "photo.on.rectangle.angled")
-                        .font(.system(size: 18, weight: .regular))
+                        .font(.system(size: SymbolSize.toolbar, weight: .regular))
                         .foregroundStyle(Self.claudeBlue)
                         .frame(width: 22)
                     Text("显示最近的照片")
@@ -208,14 +208,14 @@ struct AddToChatSheet: View {
                         ProgressView().controlSize(.small)
                     } else if showRecentPhotos {
                         Image(systemName: "chevron.up")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: SymbolSize.accessory, weight: .regular))
                             .foregroundStyle(Ink.ink3)
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, Space.l)
                 .frame(height: 54)
-                .background(Ink.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .background(Ink.card, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
             }
             .buttonStyle(.pressFeedback)
             .disabled(remainingPhotoSlots <= 0)
@@ -256,7 +256,7 @@ struct AddToChatSheet: View {
                 groupedDivider
                 memoryRow
             }
-            .background(Ink.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .background(Ink.card, in: RoundedRectangle(cornerRadius: Radius.field, style: .continuous))
 
             if let hint = inlineHint {
                 Text(hint)
@@ -274,7 +274,7 @@ struct AddToChatSheet: View {
                 } label: {
                     HStack(spacing: 13) {
                         Image(systemName: "doc.on.clipboard")
-                            .font(.system(size: 17, weight: .regular))
+                            .font(.system(size: SymbolSize.inline, weight: .regular))
                             .foregroundStyle(Ink.ink2)
                             .frame(width: 22)
                         Text("从剪贴板粘贴图文")
@@ -282,7 +282,7 @@ struct AddToChatSheet: View {
                             .foregroundStyle(Ink.ink)
                         Spacer()
                     }
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, Space.l)
                     .frame(height: 54)
                     .contentShape(Rectangle())
                 }
@@ -297,7 +297,7 @@ struct AddToChatSheet: View {
                     } label: {
                         HStack(spacing: 13) {
                             Image(systemName: "text.bubble")
-                                .font(.system(size: 17, weight: .regular))
+                                .font(.system(size: SymbolSize.inline, weight: .regular))
                                 .foregroundStyle(Ink.ink2)
                                 .frame(width: 22)
                             Text("系统指令")
@@ -309,10 +309,10 @@ struct AddToChatSheet: View {
                                 .foregroundStyle(Ink.ink3)
                                 .lineLimit(1)
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 13, weight: .semibold))
+                                .font(.system(size: SymbolSize.inline, weight: .regular))
                                 .foregroundStyle(Ink.ink3.opacity(0.75))
                         }
-                        .padding(.horizontal, 16)
+                        .padding(.horizontal, Space.l)
                         .frame(height: 54)
                         .contentShape(Rectangle())
                     }
@@ -321,7 +321,7 @@ struct AddToChatSheet: View {
                     .accessibilityIdentifier("chat-system-prompt")
                 }
             }
-            .background(Ink.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .background(Ink.card, in: RoundedRectangle(cornerRadius: Radius.field, style: .continuous))
         }
     }
 
@@ -336,7 +336,7 @@ struct AddToChatSheet: View {
             Haptic.tap()
             action()
         } label: {
-            VStack(spacing: 8) {
+            VStack(spacing: Space.s) {
                 Image(systemName: symbol)
                     .font(.system(size: 22, weight: .regular))
                     .foregroundStyle(Ink.ink)
@@ -347,9 +347,9 @@ struct AddToChatSheet: View {
             }
             .frame(maxWidth: .infinity)
             .frame(height: 94)
-            .background(Self.topTileSurface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .background(Self.topTileSurface, in: RoundedRectangle(cornerRadius: Radius.field, style: .continuous))
             .opacity(disabled ? 0.45 : 1.0)
-            .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: Radius.field, style: .continuous))
         }
         .buttonStyle(.pressFeedback)
         .disabled(disabled)
@@ -368,7 +368,7 @@ struct AddToChatSheet: View {
         } label: {
             HStack(spacing: 13) {
                 Image(systemName: symbol)
-                    .font(.system(size: 17.5, weight: .regular))
+                    .font(.system(size: SymbolSize.toolbar, weight: .regular))
                     .foregroundStyle(Ink.ink2)
                     .frame(width: 22)
                 Text(title)
@@ -381,14 +381,14 @@ struct AddToChatSheet: View {
                         .foregroundStyle(Ink.ink3)
                         .lineLimit(1)
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: SymbolSize.inline, weight: .regular))
                         .foregroundStyle(Ink.ink3.opacity(0.75))
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, Space.l)
             .frame(height: 54)
-            .background(Ink.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .background(Ink.card, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
         }
         .buttonStyle(.pressFeedback)
     }
@@ -398,7 +398,7 @@ struct AddToChatSheet: View {
             .fill(Self.hairline)
             .frame(height: 1)
             .padding(.leading, 52)
-            .padding(.trailing, 16)
+            .padding(.trailing, Space.l)
     }
 
     private func groupedNavRow(
@@ -412,7 +412,7 @@ struct AddToChatSheet: View {
         } label: {
             HStack(spacing: 13) {
                 Image(systemName: symbol)
-                    .font(.system(size: 18, weight: .regular))
+                    .font(.system(size: SymbolSize.toolbar, weight: .regular))
                     .foregroundStyle(Ink.ink2)
                     .frame(width: 22)
                 Text(title)
@@ -420,10 +420,10 @@ struct AddToChatSheet: View {
                     .foregroundStyle(Ink.ink)
                 Spacer()
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: SymbolSize.inline, weight: .regular))
                     .foregroundStyle(Ink.ink3.opacity(0.75))
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, Space.l)
             .frame(height: 56)
             .contentShape(Rectangle())
         }
@@ -435,7 +435,7 @@ struct AddToChatSheet: View {
         let researchAvailable = policy != .chatOnly && supportsToolsForActiveModel
         return HStack(spacing: 13) {
             Image(systemName: "doc.text.magnifyingglass")
-                .font(.system(size: 18, weight: .regular))
+                .font(.system(size: SymbolSize.toolbar, weight: .regular))
                 .foregroundStyle(Ink.ink2)
                 .frame(width: 22)
             Text("研究")
@@ -458,7 +458,7 @@ struct AddToChatSheet: View {
             .labelsHidden()
             .tint(Self.toggleTint)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, Space.l)
         .frame(height: 56)
     }
 
@@ -472,7 +472,7 @@ struct AddToChatSheet: View {
         }()
         return HStack(spacing: 13) {
             Image(systemName: "brain.head.profile")
-                .font(.system(size: 18, weight: .regular))
+                .font(.system(size: SymbolSize.toolbar, weight: .regular))
                 .foregroundStyle(Ink.ink2)
                 .frame(width: 22)
             Text("记忆")
@@ -499,13 +499,13 @@ struct AddToChatSheet: View {
             .labelsHidden()
             .tint(Self.toggleTint)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, Space.l)
         .frame(height: 56)
     }
 
     private var recentPhotosStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
+            HStack(spacing: Space.s) {
                 ForEach(recentPhotos) { item in
                     Button {
                         Haptic.tap()
@@ -515,10 +515,10 @@ struct AddToChatSheet: View {
                             .resizable()
                             .scaledToFill()
                             .frame(width: 68, height: 68)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .stroke(Ink.line, lineWidth: 0.7)
+                                RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+                                    .stroke(Ink.line, lineWidth: SurfaceStyle.rule)
                             )
                     }
                     .buttonStyle(.pressFeedback)
@@ -528,21 +528,21 @@ struct AddToChatSheet: View {
                     Haptic.tap()
                     dismissThen(onPickPhotos)
                 } label: {
-                    VStack(spacing: 4) {
+                    VStack(spacing: Space.xs) {
                         Image(systemName: "ellipsis")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: SymbolSize.inline, weight: .regular))
                         Text("更多")
                             .font(.system(size: 12, weight: .medium))
                     }
                     .foregroundStyle(Ink.ink2)
                     .frame(width: 68, height: 68)
-                    .background(Self.topTileSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(Self.topTileSurface, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
                 }
                 .buttonStyle(.pressFeedback)
             }
-            .padding(12)
+            .padding(Space.m)
         }
-        .background(Ink.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(Ink.card, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
     }
 
     // MARK: - Sub-Pages Inside Sheet
@@ -574,7 +574,7 @@ struct AddToChatSheet: View {
                 Text(notice)
                     .font(.system(size: 13.5))
                     .foregroundStyle(Ink.seal)
-                    .padding(.horizontal, 4)
+                    .padding(.horizontal, Space.xs)
                     .padding(.bottom, 2)
             }
 
@@ -594,7 +594,7 @@ struct AddToChatSheet: View {
                     }
                 }
             }
-            .background(Ink.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .background(Ink.card, in: RoundedRectangle(cornerRadius: Radius.field, style: .continuous))
         }
     }
 
@@ -609,9 +609,9 @@ struct AddToChatSheet: View {
             Haptic.tap()
             action()
         } label: {
-            HStack(spacing: 12) {
+            HStack(spacing: Space.m) {
                 Image(systemName: isLocked ? "lock" : "folder")
-                    .font(.system(size: 16.5))
+                    .font(.system(size: SymbolSize.inline, weight: .regular))
                     .foregroundStyle(isSelected ? Self.claudeBlue : Ink.ink2)
                     .frame(width: 22)
                 VStack(alignment: .leading, spacing: 2) {
@@ -626,15 +626,15 @@ struct AddToChatSheet: View {
                 Spacer()
                 if isSelected {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: SymbolSize.inline, weight: .regular))
                         .foregroundStyle(Self.claudeBlue)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            .padding(.horizontal, Space.l)
+            .padding(.vertical, Space.m)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressFeedback)
     }
 
     private var permissionSubPage: some View {
@@ -647,8 +647,8 @@ struct AddToChatSheet: View {
                     store.setPermissionPolicy(option, for: threadID)
                     withMotion(Motion.snappy) { subPage = nil }
                 } label: {
-                    HStack(alignment: .center, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .center, spacing: Space.m) {
+                        VStack(alignment: .leading, spacing: Space.xs) {
                             Text(option.title)
                                 .font(.system(size: 16, weight: .medium))
                                 .foregroundStyle(Ink.ink)
@@ -660,13 +660,13 @@ struct AddToChatSheet: View {
                         Spacer(minLength: 8)
                         if selected {
                             Image(systemName: "checkmark")
-                                .font(.system(size: 14.5, weight: .semibold))
+                                .font(.system(size: SymbolSize.inline, weight: .regular))
                                 .foregroundStyle(Self.claudeBlue)
                         }
                     }
-                    .padding(16)
-                    .background(Ink.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .padding(Space.l)
+                    .background(Ink.card, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
                 }
                 .buttonStyle(.pressFeedback)
             }
@@ -680,10 +680,10 @@ struct AddToChatSheet: View {
         let githubOn = store.effectiveGitHubTools(for: currentThread)
         let webOn = store.effectiveWebTools(for: currentThread)
 
-        return VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: Space.m) {
             VStack(spacing: 0) {
                 // Google Drive connector
-                HStack(spacing: 12) {
+                HStack(spacing: Space.m) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Google 云盘")
                             .font(.system(size: 16, weight: .medium))
@@ -708,13 +708,13 @@ struct AddToChatSheet: View {
                         .foregroundStyle(Self.claudeBlue)
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, Space.l)
                 .padding(.vertical, 13)
 
                 groupedDivider
 
                 // GitHub connector
-                HStack(spacing: 12) {
+                HStack(spacing: Space.m) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("GitHub 仓库")
                             .font(.system(size: 16, weight: .medium))
@@ -739,13 +739,13 @@ struct AddToChatSheet: View {
                         .foregroundStyle(Self.claudeBlue)
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, Space.l)
                 .padding(.vertical, 13)
 
                 groupedDivider
 
                 // Web reading & search tools
-                HStack(spacing: 12) {
+                HStack(spacing: Space.m) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("网页读取与联网检索")
                             .font(.system(size: 16, weight: .medium))
@@ -762,10 +762,10 @@ struct AddToChatSheet: View {
                     .labelsHidden()
                     .tint(Self.toggleTint)
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, Space.l)
                 .padding(.vertical, 13)
             }
-            .background(Ink.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .background(Ink.card, in: RoundedRectangle(cornerRadius: Radius.field, style: .continuous))
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("当前服务（\(activeProvider.title)）联网通道")
@@ -787,18 +787,18 @@ struct AddToChatSheet: View {
                                 Spacer()
                                 if currentChannel == channel {
                                     Image(systemName: "checkmark")
-                                        .font(.system(size: 14, weight: .semibold))
+                                        .font(.system(size: SymbolSize.inline, weight: .regular))
                                         .foregroundStyle(Self.claudeBlue)
                                 }
                             }
-                            .padding(.horizontal, 16)
+                            .padding(.horizontal, Space.l)
                             .frame(height: 50)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.pressFeedback)
                     }
                 }
-                .background(Ink.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .background(Ink.card, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
             }
         }
     }
@@ -809,12 +809,12 @@ struct AddToChatSheet: View {
             Text("以下为 Sermo 内置的按需操作规范（Skills）。AI 仅在对应场景下按需查阅启用项，不会拖慢日常闲聊。")
                 .font(.system(size: 13))
                 .foregroundStyle(Ink.ink3)
-                .padding(.horizontal, 4)
+                .padding(.horizontal, Space.xs)
 
             VStack(spacing: 0) {
                 ForEach(Array(chapters.enumerated()), id: \.element.id) { index, chapter in
                     if index > 0 { groupedDivider }
-                    HStack(spacing: 12) {
+                    HStack(spacing: Space.m) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(chapter.title)
                                 .font(.system(size: 15.5, weight: .medium))
@@ -832,11 +832,11 @@ struct AddToChatSheet: View {
                         .labelsHidden()
                         .tint(Self.toggleTint)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
+                    .padding(.horizontal, Space.l)
+                    .padding(.vertical, Space.m)
                 }
             }
-            .background(Ink.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .background(Ink.card, in: RoundedRectangle(cornerRadius: Radius.field, style: .continuous))
         }
     }
 

@@ -37,16 +37,16 @@ struct ShareIntakeSheet: View {
                             dismiss()
                             onSendToCurrentChat(item)
                         } label: {
-                            HStack(spacing: 8) {
+                            HStack(spacing: Space.s) {
                                 Image(systemName: "bubble.left.and.text.bubble.right")
-                                    .font(.system(size: 15, weight: .medium))
+                                    .font(.system(size: SymbolSize.inline, weight: .regular))
                                 Text("放进当前对话待发送")
                                     .font(TypeScale.ui(15.5, weight: .medium))
                             }
                             .foregroundStyle(Ink.onSolid)
                             .frame(maxWidth: .infinity)
                             .frame(height: 48)
-                            .background(Ink.solid, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .background(Ink.solid, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
                         }
                         .buttonStyle(.pressFeedback)
                         .disabled(savingToLibrary)
@@ -58,7 +58,7 @@ struct ShareIntakeSheet: View {
                                 .font(TypeScale.caption)
                                 .foregroundStyle(Ink.ink3)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 4)
+                                .padding(.horizontal, Space.xs)
                         }
                     }
 
@@ -66,12 +66,12 @@ struct ShareIntakeSheet: View {
                         Text(statusError)
                             .font(TypeScale.caption)
                             .foregroundStyle(.red)
-                            .padding(.horizontal, 4)
+                            .padding(.horizontal, Space.xs)
                     }
                 }
                 .padding(.horizontal, 18)
-                .padding(.top, 12)
-                .padding(.bottom, 24)
+                .padding(.top, Space.m)
+                .padding(.bottom, Space.xl)
             }
             .background(Ink.paper.ignoresSafeArea())
             .navigationTitle("收到外部内容")
@@ -98,9 +98,9 @@ struct ShareIntakeSheet: View {
                     .resizable()
                     .scaledToFill()
                     .frame(width: 56, height: 56)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
             } else {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
                     .fill(Color.adaptive(light: 0xE6EFF9, dark: 0x6096E6, lightAlpha: 1, darkAlpha: 0.17))
                     .frame(width: 54, height: 54)
                     .overlay {
@@ -110,7 +110,7 @@ struct ShareIntakeSheet: View {
                     }
             }
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: Space.xs) {
                 Text(item.title)
                     .font(.system(size: 15.5, weight: .medium))
                     .foregroundStyle(Ink.ink)
@@ -122,16 +122,16 @@ struct ShareIntakeSheet: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(12)
-        .background(Color.adaptive(light: 0xF6F6F5, dark: 0x202020), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(Space.m)
+        .background(Color.adaptive(light: 0xF6F6F5, dark: 0x202020), in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Ink.line, lineWidth: 0.8)
+            RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+                .stroke(Ink.line, lineWidth: SurfaceStyle.rule)
         )
     }
 
     private var libraryImportCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: Space.m) {
             HStack {
                 Label("存入项目百万字检索库", systemImage: "books.vertical")
                     .font(TypeScale.ui(14.5, weight: .medium))
@@ -147,18 +147,18 @@ struct ShareIntakeSheet: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: Space.xs) {
                         Text(selectedProjectName)
                             .font(TypeScale.ui(13.5, weight: .medium))
                             .lineLimit(1)
                         Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.system(size: SymbolSize.accessory, weight: .regular))
                     }
                     .foregroundStyle(Ink.ink)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .background(Ink.paper, in: Capsule())
-                    .overlay(Capsule().stroke(Ink.line, lineWidth: 0.8))
+                    .overlay(Capsule().stroke(Ink.line, lineWidth: SurfaceStyle.rule))
                 }
             }
 
@@ -170,12 +170,12 @@ struct ShareIntakeSheet: View {
             Button {
                 saveIntoSelectedProjectLibrary()
             } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: Space.s) {
                     if savingToLibrary {
                         ProgressView().tint(Ink.ink)
                     } else {
                         Image(systemName: "tray.and.arrow.down")
-                            .font(.system(size: 14.5, weight: .medium))
+                            .font(.system(size: SymbolSize.inline, weight: .regular))
                     }
                     Text(savingToLibrary ? "正在解析并建库…" : "存入「\(selectedProjectName)」文献库")
                         .font(TypeScale.ui(14.5, weight: .medium))
@@ -183,15 +183,15 @@ struct ShareIntakeSheet: View {
                 .foregroundStyle(Ink.ink)
                 .frame(maxWidth: .infinity)
                 .frame(height: 44)
-                .background(Ink.paper, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Ink.line, lineWidth: 0.9))
+                .background(Ink.paper, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).stroke(Ink.line, lineWidth: SurfaceStyle.rule))
             }
             .buttonStyle(.pressFeedback)
             .disabled(savingToLibrary || selectedProjectID == nil)
         }
         .padding(14)
-        .background(Ink.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Ink.line, lineWidth: 0.7))
+        .background(Ink.raised, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).stroke(Ink.line, lineWidth: SurfaceStyle.rule))
     }
 
     private var iconName: String {

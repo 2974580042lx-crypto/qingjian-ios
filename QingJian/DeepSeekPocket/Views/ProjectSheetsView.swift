@@ -49,7 +49,7 @@ struct ProjectFilesSheet: View {
                 if project == nil {
                     Spacer()
                     Text("项目已上锁或不存在，请返回后重新打开。")
-                        .font(TypeScale.ui(14.5))
+                        .font(TypeScale.note)
                         .foregroundStyle(Ink.ink3)
                     Spacer()
                 } else if isEmpty && !importing && importNotice == nil {
@@ -86,7 +86,7 @@ struct ProjectFilesSheet: View {
                             }
                         } label: {
                             Image(systemName: "ellipsis")
-                                .font(.system(size: 15, weight: .regular))
+                                .font(.system(size: SymbolSize.inline, weight: .regular))
                         }
                         .accessibilityLabel("更多文件导入方式")
                     }
@@ -100,7 +100,7 @@ struct ProjectFilesSheet: View {
             NavigationStack {
                 ScrollView {
                     Text(item.content.isEmpty ? "（暂无内容）" : item.content)
-                        .font(TypeScale.ui(14.5))
+                        .font(TypeScale.note)
                         .foregroundStyle(Ink.ink)
                         .lineSpacing(5)
                         .textSelection(.enabled)
@@ -126,21 +126,21 @@ struct ProjectFilesSheet: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: Space.m) {
             Spacer()
             Circle()
                 .fill(Ink.raised)
                 .frame(width: 54, height: 54)
                 .overlay {
                     Image(systemName: "doc.badge.plus")
-                        .font(.system(size: 21, weight: .light))
+                        .font(.system(size: 21, weight: .regular))
                         .foregroundStyle(Ink.ink2)
                 }
             Text("暂无文件")
                 .font(TypeScale.ui(16, weight: .medium))
                 .foregroundStyle(Ink.ink)
             Text("添加供 Sermo 在「\(project?.name ?? "本项目")」中使用的文件。")
-                .font(TypeScale.ui(14))
+                .font(TypeScale.note)
                 .foregroundStyle(Ink.ink3)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 28)
@@ -157,12 +157,12 @@ struct ProjectFilesSheet: View {
     private var filesContentList: some View {
         List {
             if !libraryDocs.isEmpty || !inlineDocs.isEmpty {
-                HStack(spacing: 8) {
+                HStack(spacing: Space.s) {
                     Image(systemName: "magnifyingglass")
-                        .font(.system(size: 14))
+                        .font(.system(size: SymbolSize.inline, weight: .regular))
                         .foregroundStyle(Ink.ink3)
                     TextField("搜索项目文献关键词或文件名", text: $searchText)
-                        .font(TypeScale.ui(15))
+                        .font(TypeScale.note)
                         .submitLabel(.search)
                         .onChange(of: searchText) { _, val in
                             let q = val.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -176,12 +176,12 @@ struct ProjectFilesSheet: View {
                             Image(systemName: "xmark.circle.fill")
                                 .foregroundStyle(Ink.ink3)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.pressFeedback)
                     }
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, Space.m)
                 .padding(.vertical, 9)
-                .background(Ink.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(Ink.raised, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
                 .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 8, trailing: 16))
                 .listRowBackground(Ink.paper)
                 .listRowSeparator(.hidden)
@@ -210,9 +210,9 @@ struct ProjectFilesSheet: View {
                     Button("知道了") { self.importNotice = nil }
                         .font(TypeScale.tiny.weight(.medium))
                         .foregroundStyle(Ink.seal)
-                        .buttonStyle(.plain)
+                        .buttonStyle(.pressFeedback)
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, Space.xs)
                 .listRowBackground(Ink.paper)
                 .listRowSeparator(.hidden)
             }
@@ -240,7 +240,7 @@ struct ProjectFilesSheet: View {
                                     content: text
                                 )
                             } label: {
-                                VStack(alignment: .leading, spacing: 4) {
+                                VStack(alignment: .leading, spacing: Space.xs) {
                                     HStack {
                                         Text(hit.documentName)
                                             .font(TypeScale.ui(14, weight: .medium))
@@ -256,9 +256,9 @@ struct ProjectFilesSheet: View {
                                         .foregroundStyle(Ink.ink2)
                                         .lineLimit(3)
                                 }
-                                .padding(.vertical, 4)
+                                .padding(.vertical, Space.xs)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.pressFeedback)
                             .listRowBackground(Ink.paper)
                             .listRowSeparatorTint(Ink.line.opacity(0.6))
                         }
@@ -281,9 +281,9 @@ struct ProjectFilesSheet: View {
                             let content = store.readLibrarySection(projectID: projectID, documentID: doc.id, chunkIndex: 0, window: 3)
                             previewingLibrary = ProjectWorkspaceSheet.LibrarySectionPreview(id: doc.id, title: doc.name, content: content)
                         } label: {
-                            HStack(spacing: 12) {
+                            HStack(spacing: Space.m) {
                                 Image(systemName: "doc.text")
-                                    .font(.system(size: 17, weight: .light))
+                                    .font(.system(size: SymbolSize.inline, weight: .regular))
                                     .foregroundStyle(Ink.ink2)
                                     .frame(width: 24)
                                 VStack(alignment: .leading, spacing: 2.5) {
@@ -297,13 +297,13 @@ struct ProjectFilesSheet: View {
                                 }
                                 Spacer(minLength: 6)
                                 Image(systemName: "chevron.right")
-                                    .font(.system(size: 11, weight: .medium))
+                                    .font(.system(size: SymbolSize.accessory, weight: .regular))
                                     .foregroundStyle(Ink.ink3.opacity(0.6))
                             }
-                            .padding(.vertical, 4)
+                            .padding(.vertical, Space.xs)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.pressFeedback)
                         .listRowBackground(Ink.paper)
                         .listRowSeparatorTint(Ink.line.opacity(0.5))
                         .swipeActions(edge: .trailing) {
@@ -326,11 +326,11 @@ struct ProjectFilesSheet: View {
             if !filteredInline.isEmpty {
                 Section {
                     ForEach(filteredInline) { doc in
-                        HStack(spacing: 12) {
+                        HStack(spacing: Space.m) {
                             Button { editingInlineDoc = doc } label: {
-                                HStack(spacing: 12) {
+                                HStack(spacing: Space.m) {
                                     Image(systemName: "doc.plaintext")
-                                        .font(.system(size: 16, weight: .light))
+                                        .font(.system(size: SymbolSize.inline, weight: .regular))
                                         .foregroundStyle(Ink.ink2)
                                         .frame(width: 24)
                                     VStack(alignment: .leading, spacing: 2.5) {
@@ -346,7 +346,7 @@ struct ProjectFilesSheet: View {
                                 }
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.pressFeedback)
 
                             Toggle("引用", isOn: Binding(get: { doc.isIncluded }, set: { value in
                                 toggleInlineDocument(doc.id, included: value)
@@ -383,9 +383,9 @@ struct ProjectFilesSheet: View {
                 Haptic.tap()
                 chooseFiles(intoLibrary: nil)
             } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: Space.s) {
                     Image(systemName: "paperclip")
-                        .font(.system(size: 15, weight: .medium))
+                        .font(.system(size: SymbolSize.inline, weight: .regular))
                     Text(importing ? "正在导入建库…" : "添加文件")
                         .font(TypeScale.ui(15.5, weight: .medium))
                 }
@@ -398,7 +398,7 @@ struct ProjectFilesSheet: View {
             .disabled(importing || !store.canPersist)
             .padding(.horizontal, 18)
             .padding(.top, 10)
-            .padding(.bottom, 16)
+            .padding(.bottom, Space.l)
         }
         .background(Ink.paper)
     }
@@ -564,7 +564,7 @@ private struct ProjectFilesInlineEditorBridge: View {
                 Section("正文 · \(text.count.formatted()) 字") {
                     TextEditor(text: $text)
                         .frame(minHeight: 260)
-                        .font(TypeScale.ui(15))
+                        .font(TypeScale.note)
                         .scrollContentBackground(.hidden)
                 }
                 Section {
@@ -617,7 +617,7 @@ struct ProjectMemorySheet: View {
                     }
                 } else {
                     Text("项目已上锁或不存在，请返回后重新打开。")
-                        .font(TypeScale.ui(14.5))
+                        .font(TypeScale.note)
                         .foregroundStyle(Ink.ink3)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(Ink.paper.ignoresSafeArea())

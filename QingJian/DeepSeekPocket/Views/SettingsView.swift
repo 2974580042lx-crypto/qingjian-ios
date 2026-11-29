@@ -37,15 +37,15 @@ struct SettingsView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(profile.name).font(TypeScale.ui(16.5, weight: .semibold)).foregroundStyle(Ink.ink)
                                 Text(profile.handle.isEmpty ? "编辑个人资料" : "ID：\(profile.handle)")
-                                    .font(TypeScale.ui(13)).foregroundStyle(Ink.ink3)
+                                    .font(TypeScale.caption).foregroundStyle(Ink.ink3)
                             }
                             Spacer()
-                            Image(systemName: "chevron.right").font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.ink3.opacity(0.65))
+                            Image(systemName: "chevron.right").font(.system(size: SymbolSize.accessory, weight: .regular)).foregroundStyle(Ink.ink3.opacity(0.65))
                         }
-                        .padding(.vertical, 4)
+                        .padding(.vertical, Space.xs)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressFeedback)
                 }
                 .claudeCardRow()
 
@@ -61,7 +61,7 @@ struct SettingsView: View {
                 .claudeCardRow()
 
                 Section {
-                    HStack(spacing: 12) {
+                    HStack(spacing: Space.m) {
                         ClaudeIconBadge(systemName: "slider.horizontal.3")
                         Picker("默认服务", selection: Binding(
                             get: { store.settings.selectedProvider },
@@ -75,21 +75,21 @@ struct SettingsView: View {
                         }
                     }
                     NavigationLink { chatGPTPage } label: {
-                        HStack(spacing: 12) {
+                        HStack(spacing: Space.m) {
                             ClaudeIconBadge(systemName: "waveform")
                             Text("ChatGPT 订阅与声音")
                             Spacer()
                             if store.subscription.connected {
-                                Text(store.subscription.ready ? "已就绪" : "待确认").font(TypeScale.ui(13.5)).foregroundStyle(Ink.ink3)
+                                Text(store.subscription.ready ? "已就绪" : "待确认").font(TypeScale.caption).foregroundStyle(Ink.ink3)
                             }
                         }
                     }
                     NavigationLink { deepSeekPage } label: {
-                        HStack(spacing: 12) {
+                        HStack(spacing: Space.m) {
                             ClaudeIconBadge(systemName: "key")
                             Text("DeepSeek")
                             Spacer()
-                            Text(store.hasKey ? "已填写 Key" : "未填写").font(TypeScale.ui(13.5)).foregroundStyle(Ink.ink3)
+                            Text(store.hasKey ? "已填写 Key" : "未填写").font(TypeScale.caption).foregroundStyle(Ink.ink3)
                         }
                     }
                     NavigationLink { ColabSettingsView(colab: store.colab) } label: {
@@ -106,12 +106,12 @@ struct SettingsView: View {
                 Section {
                     NavigationLink { webSearchChannelsPage } label: {
                         let _ = store.webRoutingRevision
-                        HStack(spacing: 12) {
+                        HStack(spacing: Space.m) {
                             ClaudeIconBadge(systemName: "globe")
                             Text("联网通道")
                             Spacer()
                             Text(WebSearchRouting.channel(for: store.settings.selectedProvider).title)
-                                .font(TypeScale.ui(13.5)).foregroundStyle(Ink.ink3).lineLimit(1)
+                                .font(TypeScale.caption).foregroundStyle(Ink.ink3).lineLimit(1)
                         }
                     }
                     NavigationLink { connectionsPage } label: {
@@ -148,7 +148,7 @@ struct SettingsView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showAbout = true } label: {
                         Image(systemName: "info")
-                            .font(.system(size: 14, weight: .medium))
+                            .font(.system(size: SymbolSize.inline, weight: .regular))
                             .foregroundStyle(Ink.ink)
                     }
                     .accessibilityLabel("关于 Sermo")
@@ -191,7 +191,7 @@ struct SettingsView: View {
     }
 
     private func settingsRow(_ title: String, symbol: String) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: Space.m) {
             ClaudeIconBadge(systemName: symbol)
             Text(title)
         }
@@ -217,7 +217,7 @@ struct SettingsView: View {
     private var deepSeekPage: some View {
         page("DeepSeek", saves: true) {
                     Section {
-                        VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: Space.s) {
                             Text("API Key").font(TypeScale.caption).foregroundStyle(Ink.ink3)
                             HStack {
                                 Group {
@@ -346,7 +346,7 @@ struct SettingsView: View {
                             withMotion(Motion.snappy) { promptExpanded.toggle() }
                         } label: {
                             HStack(alignment: .top, spacing: 10) {
-                                VStack(alignment: .leading, spacing: 4) {
+                                VStack(alignment: .leading, spacing: Space.xs) {
                                     if !promptExpanded {
                                         Text(draftSettings.systemPrompt.isEmpty ? "（空）" : draftSettings.systemPrompt)
                                             .font(TypeScale.serif(15)).foregroundStyle(Ink.ink2).lineLimit(2)
@@ -356,13 +356,13 @@ struct SettingsView: View {
                                         .font(TypeScale.caption).foregroundStyle(Ink.ink3)
                                 }
                                 Spacer(minLength: 0)
-                                Image(systemName: "chevron.down").font(.system(size: 12, weight: .semibold))
+                                Image(systemName: "chevron.down").font(.system(size: SymbolSize.accessory, weight: .regular))
                                     .foregroundStyle(Ink.ink3).rotationEffect(.degrees(promptExpanded ? 180 : 0))
-                                    .padding(.top, 4)
+                                    .padding(.top, Space.xs)
                             }
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.pressFeedback)
                         .accessibilityLabel(promptExpanded ? "收起全局默认指令" : "展开全局默认指令")
                         if promptExpanded {
                             TextEditor(text: $draftSettings.systemPrompt).frame(minHeight: 150).font(TypeScale.serif(15)).scrollContentBackground(.hidden)
@@ -566,7 +566,7 @@ struct OpenAISpeechSettings: View {
                     }
                 }
                 LabeledContent("免费系统中文音色", value: speech.preferredSystemVoiceDescription)
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: Space.xs) {
                     HStack {
                         Text("系统朗读语速")
                         Spacer()
@@ -637,7 +637,7 @@ struct SpeechPlaybackControl: View {
                 .frame(width: 24, height: 28)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressFeedback)
         .accessibilityLabel(speech.isActive(messageID) ? "停止朗读" : "朗读回答")
         .alert("声音暂时没播放", isPresented: Binding(
             get: { speech.errorMessageID == messageID && speech.errorMessage != nil },
@@ -692,9 +692,9 @@ struct SystemPromptLibraryView: View {
                             Text("\(preset.content.count.formatted()) 字")
                                 .font(TypeScale.tiny).foregroundStyle(Ink.ink3)
                         }.frame(maxWidth: .infinity, alignment: .leading).multilineTextAlignment(.leading)
-                            .padding(.vertical, 4)
+                            .padding(.vertical, Space.xs)
                     }
-                    .buttonStyle(.plain).disabled(!store.canPersist)
+                    .buttonStyle(.pressFeedback).disabled(!store.canPersist)
                     .swipeActions {
                         Button("删除", role: .destructive) { deleting = preset }.disabled(!store.canPersist)
                     }
@@ -822,7 +822,7 @@ struct SystemPromptPickerSheet: View {
                     Section {
                         Button { choose(nil) } label: {
                             choiceLabel(defaultTitle, detail: thread.projectID == nil ? "使用设置里的全局默认内容" : "使用项目自己的指令", selected: selection == nil)
-                        }.buttonStyle(.plain).disabled(!canSelect)
+                        }.buttonStyle(.pressFeedback).disabled(!canSelect)
                         DisclosureGroup("预览默认内容") {
                             promptPreview(defaultContent.isEmpty ? "未填写指令。" : defaultContent)
                         }
@@ -835,7 +835,7 @@ struct SystemPromptPickerSheet: View {
                         ForEach(store.systemPromptPresets) { preset in
                             Button { choose(preset.id) } label: {
                                 choiceLabel(preset.name, detail: String(preset.content.prefix(90)), selected: isSelected(preset))
-                            }.buttonStyle(.plain).disabled(!canSelect)
+                            }.buttonStyle(.pressFeedback).disabled(!canSelect)
                             DisclosureGroup("预览「\(preset.name)」") { promptPreview(preset.content) }
                         }
                     } header: { Text("我的指令") }
@@ -877,14 +877,14 @@ struct SystemPromptPickerSheet: View {
         return selected.id == preset.id && selected.name == preset.name && selected.content == preset.content
     }
     private func choiceLabel(_ title: String, detail: String, selected: Bool) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: Space.m) {
             VStack(alignment: .leading, spacing: 5) {
                 Text(title).font(TypeScale.body).foregroundStyle(Ink.ink)
                 Text(detail).font(TypeScale.label).foregroundStyle(Ink.ink3).lineLimit(2)
             }.frame(maxWidth: .infinity, alignment: .leading)
             Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                 .foregroundStyle(selected ? Ink.seal : Ink.ink3)
-        }.multilineTextAlignment(.leading).padding(.vertical, 4).contentShape(Rectangle())
+        }.multilineTextAlignment(.leading).padding(.vertical, Space.xs).contentShape(Rectangle())
     }
     private func promptPreview(_ content: String) -> some View {
         ScrollView {
@@ -950,7 +950,7 @@ struct LocalDataStatusView: View {
                 } else {
                     ForEach(safetyList) { item in
                         HStack {
-                            VStack(alignment: .leading, spacing: 4) {
+                            VStack(alignment: .leading, spacing: Space.xs) {
                                 Text(item.name).font(TypeScale.caption).lineLimit(1)
                                 Text("\(item.date.formatted(date: .abbreviated, time: .shortened)) · \(formatBytes(item.size))")
                                     .font(TypeScale.tiny).foregroundStyle(Ink.ink3)
@@ -969,7 +969,7 @@ struct LocalDataStatusView: View {
                 } else {
                     ForEach(autoBackups, id: \.url.path) { item in
                         HStack {
-                            VStack(alignment: .leading, spacing: 4) {
+                            VStack(alignment: .leading, spacing: Space.xs) {
                                 Text(item.name).font(TypeScale.caption).lineLimit(1)
                                 Text("\(item.date.formatted(date: .abbreviated, time: .shortened)) · \(formatBytes(item.size))")
                                     .font(TypeScale.tiny).foregroundStyle(Ink.ink3)

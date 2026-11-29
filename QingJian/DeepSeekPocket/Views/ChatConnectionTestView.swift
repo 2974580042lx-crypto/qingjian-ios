@@ -19,7 +19,7 @@ struct ChatConnectionTestView: View {
             }.buttonStyle(.borderless).disabled(running || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             if running {
                 TimelineView(.periodic(from: .now, by: 1)) { timeline in
-                    HStack(spacing: 8) {
+                    HStack(spacing: Space.s) {
                         ProgressView().controlSize(.small)
                         Text("\(progress?.phase.title ?? "正在连接") · \(max(0, Int(timeline.date.timeIntervalSince(started)))) 秒")
                             .font(.caption).foregroundStyle(.secondary)

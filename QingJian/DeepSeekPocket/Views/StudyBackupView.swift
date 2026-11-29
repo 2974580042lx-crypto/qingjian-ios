@@ -41,7 +41,7 @@ struct StudyCloudBackupSection: View {
                 DisclosureGroup("云端版本（最近\(min(50, cloud.files.count))份）") {
                     ForEach(cloud.files.prefix(50)) { file in
                         Button { cloud.prepareRestore(file) } label: {
-                            VStack(alignment: .leading, spacing: 4) {
+                            VStack(alignment: .leading, spacing: Space.xs) {
                                 Text(file.name)
                                 Text("点开后先核对项目、记录与图片数量，再决定是否恢复。")
                                     .font(TypeScale.caption).foregroundStyle(Ink.ink3)

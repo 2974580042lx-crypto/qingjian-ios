@@ -52,12 +52,12 @@ struct FeatureOverviewView: View {
             ForEach(matchingSections, id: \.title) { section in
                 Section(section.title) {
                     ForEach(section.items, id: \.name) { item in
-                        VStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .leading, spacing: Space.xs) {
                             Text(item.name).font(TypeScale.serif(16).weight(.semibold)).foregroundStyle(Ink.ink)
                             Text(item.how).font(TypeScale.serif(14)).foregroundStyle(Ink.ink2)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        .padding(.vertical, 4)
+                        .padding(.vertical, Space.xs)
                     }
                 }
             }

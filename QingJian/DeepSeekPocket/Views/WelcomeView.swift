@@ -33,93 +33,38 @@ struct WelcomeView: View {
     var projectName: String?
     // 1.46: a 无痕 chat says so under the greeting.
     var incognito = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var shown = false
-    @State private var greeting: Double = 0
+    var leaving = false
+    var measure: (CGPoint) -> Void = { _ in }
 
-    // 1.47: the flower unfolds petal by petal, then the greeting rises in one character
-    // after another, then the project line. About a second in all, once per page.
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { timeline in
             let line = WelcomeLine.pick(hour: Calendar.current.component(.hour, from: timeline.date), name: name, seed: page.uuid.0)
-            VStack(spacing: 18) {
-                ThinkingMark(live: false, size: 30, blooms: true)
-                // Clean system sans-serif greeting matching Claude iOS welcome page.
-                Text(line.before + line.marked + line.after)
-                    .font(TypeScale.ui(28, weight: .regular, relativeTo: .title))
-                    .foregroundStyle(Ink.ink)
-                    .lineLimit(1).minimumScaleFactor(0.6)
-                    .textRenderer(GreetingRenderer(progress: greeting))
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("time-greeting")
-                if let projectName {
-                    Text("在「\(projectName)」里" + (incognito ? " · 无痕，不进记忆" : "")).font(TypeScale.label).foregroundStyle(Ink.ink3)
-                        .modifier(Arrive(shown: shown, delay: 0.55))
-                } else if incognito {
-                    Label("无痕，不进记忆", systemImage: "eye.slash").font(TypeScale.label).foregroundStyle(Ink.ink3)
-                        .modifier(Arrive(shown: shown, delay: 0.55))
+            VStack(spacing: Space.l) {
+                ThinkingMark(live: false, size: Motion.Flower.welcome)
+                    .opacity(leaving ? 0 : 1).animation(nil, value: leaving)
+                    .onGeometryChange(for: CGPoint.self) { proxy in
+                        let frame = proxy.frame(in: .named("chat-transcript"))
+                        return CGPoint(x: frame.midX, y: frame.midY)
+                    } action: { measure($0) }
+                VStack(spacing: Space.s) {
+                    Text(line.before + line.marked + line.after)
+                        .font(TypeScale.hero).foregroundStyle(Ink.ink)
+                        .lineLimit(1).minimumScaleFactor(0.6)
+                        .accessibilityIdentifier("time-greeting")
+                    if let projectName {
+                        Text("在「\(projectName)」里" + (incognito ? " · 无痕，不进记忆" : ""))
+                            .font(TypeScale.label).foregroundStyle(Ink.ink3)
+                    } else if incognito {
+                        Label("无痕，不进记忆", systemImage: "eye.slash")
+                            .font(TypeScale.label).foregroundStyle(Ink.ink3)
+                    }
                 }
+                .opacity(leaving ? 0 : 1)
+                .offset(y: leaving && !Motion.reduced ? -Motion.Flower.greetingLift : 0)
+                .animation(Motion.snappy, value: leaving)
             }
             .frame(maxWidth: .infinity)
         }
-        .padding(.horizontal, 32)
-        .onAppear {
-            shown = true
-            if reduceMotion {
-                greeting = 1
-            } else {
-                withAnimation(.linear(duration: GreetingRenderer.duration).delay(0.22)) { greeting = 1 }
-            }
-        }
-    }
-}
-
-/// Each character of the greeting rises a few points and inks in, a beat after the one before.
-private struct GreetingRenderer: TextRenderer {
-    var progress: Double
-    var animatableData: Double {
-        get { progress }
-        set { progress = newValue }
-    }
-    static let duration: Double = 0.9
-    private static let each: Double = 0.42      // share of the whole time one character takes
-    private static let rise: CGFloat = 7
-
-    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
-        if progress >= 1 {
-            for line in layout { context.draw(line) }
-            return
-        }
-        var total = 0
-        for line in layout { for run in line { total += run.count } }
-        let spread = max(0.001, 1 - Self.each)
-        var index = 0
-        for line in layout {
-            for run in line {
-                for slice in run {
-                    let start = total > 1 ? spread * Double(index) / Double(total - 1) : 0
-                    let local = min(1, max(0, (progress - start) / Self.each))
-                    // Ease out, so each character arrives quickly and settles gently.
-                    let eased = 1 - (1 - local) * (1 - local) * (1 - local)
-                    if eased > 0.003 {
-                        var copy = context
-                        copy.opacity = eased
-                        copy.translateBy(x: 0, y: CGFloat(1 - eased) * Self.rise)
-                        copy.draw(slice)
-                    }
-                    index += 1
-                }
-            }
-        }
-    }
-}
-
-private struct Arrive: ViewModifier {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let shown: Bool
-    let delay: Double
-    func body(content: Content) -> some View {
-        content.opacity(shown ? 1 : 0).offset(y: shown ? 0 : 10)
-            .animation(reduceMotion ? nil : Motion.gentle.delay(delay), value: shown)
+        .padding(.horizontal, Space.xxl)
     }
 }
