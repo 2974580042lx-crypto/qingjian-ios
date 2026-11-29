@@ -16,6 +16,7 @@ struct ProjectFilesSheet: View {
     @State private var searchHits: [ProjectLibraryHit] = []
     @State private var importing = false
     @State private var importProgress = ""
+    @State private var importFeedback = FileImportFeedback()
     @State private var importNotice: String?
     @State private var importTask: Task<Void, Never>?
     @State private var previewingLibrary: ProjectWorkspaceSheet.LibrarySectionPreview?
@@ -123,27 +124,15 @@ struct ProjectFilesSheet: View {
                 .environmentObject(store)
         }
         .onDisappear { importTask?.cancel() }
+        .onChange(of: store.isLocked(projectID)) { _, locked in
+            if locked { importTask?.cancel() }
+        }
     }
 
     private var emptyState: some View {
         VStack(spacing: Space.m) {
             Spacer()
-            Circle()
-                .fill(Ink.raised)
-                .frame(width: 54, height: 54)
-                .overlay {
-                    Image(systemName: "doc.badge.plus")
-                        .font(.system(size: 21, weight: .regular))
-                        .foregroundStyle(Ink.ink2)
-                }
-            Text("暂无文件")
-                .font(TypeScale.ui(16, weight: .medium))
-                .foregroundStyle(Ink.ink)
-            Text("添加供 Sermo 在「\(project?.name ?? "本项目")」中使用的文件。")
-                .font(TypeScale.note)
-                .foregroundStyle(Ink.ink3)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 28)
+            QuietEmptyState(text: "暂无文件")
             Text("合计 3 万字以内的文件每次提问都带上；更长的放进资料库，问到时再查。")
                 .font(TypeScale.tiny)
                 .foregroundStyle(Ink.ink3.opacity(0.85))
@@ -189,11 +178,7 @@ struct ProjectFilesSheet: View {
 
             if importing {
                 HStack(spacing: 10) {
-                    ProgressView()
-                    Text(importProgress)
-                        .font(TypeScale.caption)
-                        .foregroundStyle(Ink.ink2)
-                        .lineLimit(2)
+                    ImportProgressLabel(text: importProgress, fraction: importFeedback.fraction)
                     Spacer()
                     Button("取消") { importTask?.cancel() }
                         .font(TypeScale.caption)
@@ -204,9 +189,12 @@ struct ProjectFilesSheet: View {
 
             if let importNotice {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(importNotice)
-                        .font(TypeScale.caption)
-                        .foregroundStyle(Ink.ink2)
+                    HStack(alignment: .top, spacing: Space.s) {
+                        if importFeedback.receipt == importNotice { CompletionTick().padding(.top, 2) }
+                        Text(importNotice)
+                            .font(TypeScale.caption)
+                            .foregroundStyle(Ink.ink2)
+                    }
                     Button("知道了") { self.importNotice = nil }
                         .font(TypeScale.tiny.weight(.medium))
                         .foregroundStyle(Ink.seal)
@@ -350,7 +338,7 @@ struct ProjectFilesSheet: View {
 
                             Toggle("引用", isOn: Binding(get: { doc.isIncluded }, set: { value in
                                 toggleInlineDocument(doc.id, included: value)
-                            }))
+                            }).selectionFeedback())
                             .labelsHidden()
                             .fixedSize()
                             .tint(Ink.seal)
@@ -414,6 +402,7 @@ struct ProjectFilesSheet: View {
         ) { urls in
             guard !urls.isEmpty else { return }
             importing = true
+            importFeedback = FileImportFeedback()
             importTask = Task { @MainActor in
                 var ok = 0
                 var lines: [String] = []
@@ -421,10 +410,14 @@ struct ProjectFilesSheet: View {
                     importing = false
                     importTask = nil
                     importProgress = ""
+                    importFeedback.fraction = nil
                     importNotice = "已处理 \(ok) / \(urls.count) 份文件。\n" + lines.joined(separator: "\n")
+                    importFeedback.receipt = ok == urls.count && ok > 0 && !Task.isCancelled ? importNotice : nil
                 }
                 for (idx, url) in urls.enumerated() {
                     if Task.isCancelled { break }
+                    importFeedback.completed(idx, of: urls.count)
+                    defer { if !Task.isCancelled { importFeedback.completed(idx + 1, of: urls.count) } }
                     importProgress = "\(idx + 1)/\(urls.count) · \(url.lastPathComponent)"
                     do {
                         if url.pathExtension.lowercased() == "json",
@@ -568,7 +561,7 @@ private struct ProjectFilesInlineEditorBridge: View {
                         .scrollContentBackground(.hidden)
                 }
                 Section {
-                    Toggle("提问时整篇附带", isOn: $isIncluded).tint(Ink.seal)
+                    Toggle("提问时整篇附带", isOn: $isIncluded.selectionFeedback()).tint(Ink.seal)
                 }
             }
             .claudeGroupedFormStyle()
@@ -674,7 +667,7 @@ struct ProjectDetailsEditSheet: View {
                         Picker("服务", selection: Binding(
                             get: { proj.service },
                             set: { value in mutate { $0.provider = value } }
-                        )) {
+                        ).selectionFeedback()) {
                             ForEach(AIProvider.allCases) { Text($0.title).tag($0) }
                         }
 
@@ -682,7 +675,7 @@ struct ProjectDetailsEditSheet: View {
                             Picker("默认模型", selection: Binding(
                                 get: { proj.subscriptionModel ?? "follow" },
                                 set: { value in mutate { $0.subscriptionModel = value == "follow" ? nil : value } }
-                            )) {
+                            ).selectionFeedback()) {
                                 Text("跟随当前").tag("follow")
                                 ForEach(store.subscription.models) { Text($0.displayName).tag($0.slug) }
                             }
@@ -690,7 +683,7 @@ struct ProjectDetailsEditSheet: View {
                             Picker("默认思考", selection: Binding(
                                 get: { proj.subscriptionEffort?.rawValue ?? "follow" },
                                 set: { value in mutate { $0.subscriptionEffort = SubscriptionEffort(rawValue: value) } }
-                            )) {
+                            ).selectionFeedback()) {
                                 Text("跟随当前").tag("follow")
                                 ForEach(store.subscription.availableEfforts(for: targetSlug)) { Text($0.menuLabel).tag($0.rawValue) }
                             }
@@ -698,7 +691,7 @@ struct ProjectDetailsEditSheet: View {
                             Picker("默认模型", selection: Binding(
                                 get: { proj.model?.rawValue ?? "follow" },
                                 set: { value in mutate { $0.model = DeepSeekModel(rawValue: value) } }
-                            )) {
+                            ).selectionFeedback()) {
                                 Text("跟随当前").tag("follow")
                                 ForEach(DeepSeekModel.allCases) { Text($0.title).tag($0.rawValue) }
                             }
@@ -716,7 +709,7 @@ struct ProjectDetailsEditSheet: View {
                                         }
                                     }
                                 }
-                            )) {
+                            ).selectionFeedback()) {
                                 Text("跟随当前").tag("follow")
                                 Text("Off").tag("off")
                                 ForEach(ThinkingEffort.allCases) { Text($0.title).tag($0.rawValue) }
@@ -732,13 +725,13 @@ struct ProjectDetailsEditSheet: View {
                             Toggle("跨对话记忆", isOn: Binding(
                                 get: { proj.remembers },
                                 set: { value in mutate { $0.autoMemory = value } }
-                            ))
+                            ).selectionFeedback())
                             .tint(Ink.seal)
                         }
                         Toggle("告诉角色时间流逝", isOn: Binding(
                             get: { proj.timeAwareness != false },
                             set: { value in mutate { $0.timeAwareness = value } }
-                        ))
+                        ).selectionFeedback())
                         .tint(Ink.seal)
                     }
                     .claudeCardRow()
@@ -766,7 +759,7 @@ struct ProjectDetailsEditSheet: View {
                                         if p.studySubject != nil { p.autoMemory = true }
                                     }
                                 }
-                            )) {
+                            ).selectionFeedback()) {
                                 Text("普通项目").tag("none")
                                 ForEach(StudySubject.allCases, id: \.rawValue) { subj in
                                     Text(subj.title).tag(subj.rawValue)
@@ -776,30 +769,30 @@ struct ProjectDetailsEditSheet: View {
                                 Toggle("纯角色扮演模式", isOn: Binding(
                                     get: { proj.isPureRoleplay },
                                     set: { value in mutate { $0.pureRoleplay = value } }
-                                ))
+                                ).selectionFeedback())
                                 .tint(Ink.seal)
                             }
                             if !proj.isPureRoleplay {
                                 Toggle("联网工具", isOn: Binding(
                                     get: { proj.webTools != false },
                                     set: { value in mutate { $0.webTools = value } }
-                                ))
+                                ).selectionFeedback())
                                 .tint(Ink.seal)
                                 Toggle("谷歌云盘工具", isOn: Binding(
                                     get: { proj.driveTools ?? store.drive.connected },
                                     set: { value in mutate { $0.driveTools = value } }
-                                ))
+                                ).selectionFeedback())
                                 .tint(Ink.seal)
                                 Toggle("GitHub 工具", isOn: Binding(
                                     get: { proj.githubTools ?? store.github.connected },
                                     set: { value in mutate { $0.githubTools = value } }
-                                ))
+                                ).selectionFeedback())
                                 .tint(Ink.seal)
                             }
                             Toggle("面容 ID 锁", isOn: Binding(
                                 get: { proj.isLocked },
                                 set: { value in mutate { $0.isLocked = value } }
-                            ))
+                            ).selectionFeedback())
                             .tint(Ink.seal)
                         }
                     } footer: {

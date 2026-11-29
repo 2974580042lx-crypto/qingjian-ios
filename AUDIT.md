@@ -6,11 +6,11 @@
 
 主要文件为 ContentView、Motion、KeyboardChatLayout、WelcomeView、ReasoningView、StreamActivityView、PhotoStackView、HTMLPreviewSheet、AgentTimelineSheet、ToolViews、SavedFileViews、DeliverableCardView、AppTheme、QingJianApp、AppStore、FileTools 和 WebtoonComic。静态样式也覆盖侧栏、项目、设置与学习页面。各提交的 `git show --stat` 可查完整文件名。
 
-- A1 做了。空白对话发送后单花沿 10 pt 弧线由 30 缩至 14 pt，0.55／0.84，欢迎语上移 12 pt。秒回、滚动和停止优先交还内容。
-- A2 做了。点消息照片、生成图、思考、时间线、下载文件、项目成果、文稿与 HTML，原生 zoom 回到来源。
+- A1 做了。空白对话发送后单花沿 10 pt 弧线由 30 缩至 14 pt，0.55／0.84，欢迎语上移 12 pt。连接、思考、工作与出字阶段共享花相，秒回、滚动、离屏和停止优先交还内容。
+- A2 做了。点消息照片、生成图、思考、时间线、下载文件、项目成果、长文稿与 HTML，原生 zoom 回到来源。160–449 字短文稿由菜单直接打开原生页，减弱动态沿用系统 zoom 淡化。
 - A3 做了。换对话仅对可见记录交叉淡移 8 pt，0.32／0.90，输入区继续响应。
-- C1 做了。新步骤上移 6 pt，snappy。成功画勾 0.28／0.90，失败 4 pt 两次轻抖 0.30／1，前台实际失败轻震一次。
-- C2 做了。文件及时间线显示 2 pt 真进度，follow。未知总量显示阶段、字节；完成文件可点并在 1.01 倍轻收。
+- C1 做了。新步骤上移 6 pt，snappy。成功画勾 0.28／0.90，失败 4 pt 两次轻抖 0.30／1，前台实际失败轻震一次。等待确认或暂停时小花静止。
+- C2 做了。下载、漫画、打包与制作 EPUB 及时间线显示 2 pt 真进度，follow。未知总量或转入无总量阶段显示阶段、字节并按序去旧。完成文件可点并在 1.01 倍轻收。
 - C3 做了。允许后立即执行，卡片按 list 收成确认行，停留 0.55 秒后淡出。
 - C4 做了。来源数字用 numericText 配 snappy，普通检索和深搜沿用各自真实计数。
 - V1 做了。常用间距 4/8/12/16/20/24，圆角 8/12/16/22，图面投影与抽屉阴影减轻。
@@ -31,13 +31,53 @@
 - B3 做了。编辑页通过消息 ID 从原气泡 zoom 展开，保存、取消反向回去。
 - B4 简化。跨宿主引用采用 0.30 秒原位淡入淡出，防止键盘改变飞行终点。
 - B5 做了。左滑超过 4 pt 开始显时，再拖 34 pt 全显，松手 snappy，取消阈值震动。
-- B6 做了。原有版本时间轴与切回按钮共用 8 pt 双向交叉过渡，0.32／0.90。
+- B6 做了。原有版本时间轴与切回按钮在面板收起后共用 8 pt 双向交叉过渡，0.32／0.90。
 - B7 做了。搜索命中的行亮起 8% 强调色，0.30 秒提亮、约 0.50 秒停留、0.40 秒退去。
 - B8 做了。回答完成后操作图标上移 4 pt、间隔 0.024 秒，按压缩至 0.90 倍。
 - B9 做了。冷读缩略图后台解码，从 8 pt 模糊淡清 0.34 秒。命中缓存直接显示。翻图松手 list，可连续拖动。
 - B10 做了。复用复制成功触感。宽表按剩余可滚方向显示 12 pt 边缘遮罩。代码、公式随回答出现。
 - D1 做了。输入按实测高度衔接 1–5 行，用 snappy。更长由字段内部滚动。
-- D2 做了。待发照片、文件按稳定 ID 从 0.70 倍弹入，最多前八项，移除后列表补位。
-- D3 做了。六根竖条只取麦克风 RMS，15 Hz、0.16／1，低电量半速。短句识别后缀 0.18 秒淡入，长句或手动输入直接用原生编辑器。
+- D2 做了。待发照片、文件按稳定 ID 从 0.70 倍弹入，最多前八项，移除即时收起并按 list 补位。
+- D3 做了。六根竖条只取麦克风 RMS，15 Hz、0.16／1，低电量半速。短句识别后缀 0.18 秒淡入，长句和手动编辑使用原生编辑器，聚焦时可以继续收音。
 - D4 做了。通知从下方 8 pt 升起、6 pt 落下，snappy。建议换词只淡变 0.30 秒。
 - D5 做了。输入框与指示器跟系统键盘导轨，记录末尾以输入区实测遮挡高度留白。送出时滚到实际内容末端，手指拖动立即接管。
+
+## 第三批　侧栏、项目与设置
+
+主要文件为 HistoryView、SidebarPan、ContentView、ProjectsView、ProjectSheetsView、ProjectWorkspaceSheet、ProjectMemoryEntriesView、ProjectSkillsView、UsageView、InterfaceStyle、SettingsView、AppTheme 和 Motion。开关／选择器的绑定也覆盖各设置子页。
+
+- E1 做了。选中背景按稳定行位置滑移，pressUp 0.19 秒。快速关栏优先响应。横滑由实际拖距判向，打断收栏从当前可见位置接续。
+- E2 做了。置顶、移组、批量操作共用 list 0.38 秒，侧栏删除向左 12 pt 后补位。
+- E3 做了。搜索聚焦时普通内容降至 40%，结果前八行间隔 0.024 秒，清空恢复。
+- E4 做了。离底有新内容时 ↓ 只跳 3 pt 一次，5 pt 强调色点到达底部后清除。
+- E5 做了。聊天顶部与侧栏玻璃按钮按至 0.92 倍，松手用 pressUp。
+- F1 做了。项目前八行从下方 6 pt 依次出现，list。点行解锁成功后原生 zoom 进入。
+- F2 做了。项目记忆按条目 ID 插入、删除、撤回，list，新增底色 6% 后淡出。
+- F3 做了。项目各文件入口用实际已处理份数驱动 2 pt 进度，切锁或离页取消剩余导入。全部成功才勾选批次结果，本地固定做法在编辑页收起后画勾。
+- F4 做了。名称、指令、开关按 0／0.08／0.16 秒起始淡入，snappy，不阻塞编辑和创建。
+- G1 做了。原有热力图 0.40／0.90 淡入，日期与范围数字滚动，按日点选仍可用。
+- G2 做了。个性化预览的阅读字号用 snappy，样式变化用 fade，样例小花静止。
+- G3 做了。用户写入新选择后调用原 Haptic.select，高级设置的展开用 list。
+- G4 简化。手动切换外观用系统窗口交叉淡化 0.30 秒，无自制截图缓存。跟随系统由 iOS 接管。
+- G5 做了。空对话列表、项目、项目文件和搜索无结果使用静态五瓣线稿与灰字，fade。欢迎页首发花保持实心。
+- G6 做了。图片、最近照片、文档预览用极淡占位，工作时已有扫光 1.7 秒每遍。低电量、减弱动态、后台或离屏时，装饰循环停表。连接用时按真实时间显示，低电量每 2 秒更新，离屏或后台暂停刷新。
+
+
+<details><summary>本次改动文件</summary>
+
+界面文件均在 QingJian/DeepSeekPocket/Views/ 下，扩展名均为 .swift。
+
+- AddToChatSheet、AgentTimelineSheet、AppTheme、ChatConnectionTestView、ChatMessagingStyle、ColabSettingsView、CompatibleEndpointSettingsView、ComposerNoticeBar、ContentView、DeliverableCardView。
+- FeatureOverviewView、HTMLPreviewSheet、HistoryView、InterfaceStyle、KeyboardChatLayout、Motion、OperationManualView、PhotoStackView、ProfileView、ProjectMemoryEntriesView。
+- ProjectSheetsView、ProjectSkillsView、ProjectWorkspaceSheet、ProjectsView、ReasoningView、SavedFileViews、SettingsView、ShareIntakeSheet、SidebarPan、StreamActivityView、StreamInk。
+- StudyBackupView、StudyMemoryView、StudyReviewView、SubscriptionSettingsSection、ToolSettingsSections、ToolViews、UsageView、VoiceDictationSheet、WelcomeView。
+
+其余文件为 .github/workflows/build-ios.yml、AppStore.swift、Core/FileTools.swift、Core/WebtoonComic.swift、QingJianApp.swift、Services/ImageStore.swift、Services/VoiceDictationController.swift、QingJian/QingJian.xcodeproj/project.pbxproj、QingJian/UITests/NavigationUITests.swift、QingJian/scripts/generate-project.py 和本审计表。AppStore、QingJianApp、Core 和 Services 均从 QingJian/DeepSeekPocket/ 起算。
+
+</details>
+
+## 最担心的三个真机场景
+
+1. 第一条回复从连接切到思考时立刻往上滑或停止，确认花落位、提早直答和滚动都自然。
+2. 连续重试、编辑、换两个旧版本，再添图片和引用。核对原版本、草稿、附件、朗读与出字触感。
+3. 中英文键盘和候选词栏交互收放，五行以上输入，确认最后一行和发送键始终可见。另开低电量与减弱动态检查静止状态。

@@ -126,6 +126,12 @@ final class InkRegistry {
         return timeline
     }
 
+    /// Advances `key` directly to settled full ink (used while offscreen, in background, or in Low Power Mode).
+    func snap(_ key: String, to length: Int, now: TimeInterval) {
+        timelines[key] = InkTimeline(alreadyShown: length, now: now)
+        if timelines.count > capacity { trim(now) }
+    }
+
     private func trim(_ now: TimeInterval) {
         let settled = timelines.filter { $0.value.isSettled(at: now) }.sorted { $0.value.touched < $1.value.touched }
         for (key, _) in settled.prefix(timelines.count - capacity / 2) { timelines.removeValue(forKey: key) }
@@ -176,12 +182,24 @@ struct InkText: View {
     let grows: Bool
     @State private var wake = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.motionLowPower) private var lowPower
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.motionVisible) private var motionVisible
+
+    private var canInk: Bool { !reduceMotion && !lowPower && scenePhase == .active && motionVisible }
 
     var body: some View {
         let _ = wake
         let now = Date().timeIntervalSinceReferenceDate
+        let active = canInk
         let timeline: InkTimeline? = {
-            guard let key, !reduceMotion else { return nil }
+            guard let key else { return nil }
+            guard active else {
+                if grows || InkRegistry.shared.timeline(key) != nil {
+                    InkRegistry.shared.snap(key, to: length, now: now)
+                }
+                return nil
+            }
             if grows { return InkRegistry.shared.advance(key, to: length, fresh: true, now: now) }
             guard let existing = InkRegistry.shared.timeline(key) else { return nil }
             // The last few characters can land in the same update that ends the answer:
@@ -203,8 +221,8 @@ struct InkText: View {
             }
         }
         // Once the ink has settled, redraw once more so the timeline above stops ticking.
-        .task(id: TaskKey(length: length, settles: timeline?.settlesAt ?? 0)) {
-            guard let timeline else { return }
+        .task(id: TaskKey(length: length, settles: timeline?.settlesAt ?? 0, active: active)) {
+            guard active, let timeline else { return }
             let wait = timeline.settlesAt - Date().timeIntervalSinceReferenceDate
             guard wait > 0 else { return }
             try? await Task.sleep(nanoseconds: UInt64((wait + 0.05) * 1_000_000_000))
@@ -215,5 +233,6 @@ struct InkText: View {
     private struct TaskKey: Equatable {
         let length: Int
         let settles: TimeInterval
+        let active: Bool
     }
 }

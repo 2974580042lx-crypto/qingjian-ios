@@ -2855,11 +2855,7 @@ final class AppStore: ObservableObject {
                                 perform: { throw ToolError.disabledTool(call.name) },
                                 files: { report in
                                     let root = try SermoFiles.root()
-                                    return try await FileToolRunner(
-                                        root: root,
-                                        report: { await report(FileJobUpdate(text: $0)) },
-                                        progress: { await report(FileJobUpdate(text: $0, fraction: $1)) }
-                                    ).run(action)
+                                    return try await FileToolRunner(root: root, update: report).run(action)
                                 },
                                 keepsAwake: action.isLong)
         }
@@ -3028,11 +3024,16 @@ final class AppStore: ObservableObject {
         guard let ti = threads.firstIndex(where: { $0.id == threadID }),
               let mi = threads[ti].messages.firstIndex(where: { $0.id == answerID }) else { return }
         var list = threads[ti].messages[mi].toolActivity ?? []
+        let becameFailed: Bool
         if let index = list.firstIndex(where: { $0.id == activity.id }) {
-            if list[index].status == .running, activity.status == .failed, activeThreadID == threadID,
-               UIApplication.shared.applicationState == .active, !isHidden(threads[ti]) { Haptic.tap() }
+            becameFailed = list[index].status == .running && activity.status == .failed
             list[index] = activity
-        } else { list.append(activity) }
+        } else {
+            becameFailed = activity.status == .failed
+            list.append(activity)
+        }
+        if becameFailed, activeThreadID == threadID,
+           UIApplication.shared.applicationState == .active, !isHidden(threads[ti]) { Haptic.tap() }
         threads[ti].messages[mi].toolActivity = list
 
         var run = agentRunStore.record(for: answerID) ?? AgentRunRecord(

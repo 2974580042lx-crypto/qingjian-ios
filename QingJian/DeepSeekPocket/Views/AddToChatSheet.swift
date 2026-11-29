@@ -205,7 +205,7 @@ struct AddToChatSheet: View {
                         .foregroundStyle(Self.claudeBlue)
                     Spacer()
                     if loadingRecent {
-                        ProgressView().controlSize(.small)
+                        LoadingPlaceholder().frame(width: 24, height: 8)
                     } else if showRecentPhotos {
                         Image(systemName: "chevron.up")
                             .font(.system(size: SymbolSize.accessory, weight: .regular))
@@ -454,7 +454,7 @@ struct AddToChatSheet: View {
                     inlineHint = nil
                     store.setResearchMode(newValue, for: threadID)
                 }
-            ))
+            ).selectionFeedback())
             .labelsHidden()
             .tint(Self.toggleTint)
         }
@@ -495,7 +495,7 @@ struct AddToChatSheet: View {
                     proj.autoMemory = newValue
                     _ = store.updateProject(proj)
                 }
-            ))
+            ).selectionFeedback())
             .labelsHidden()
             .tint(Self.toggleTint)
         }
@@ -697,7 +697,7 @@ struct AddToChatSheet: View {
                         Toggle("", isOn: Binding(
                             get: { driveOn },
                             set: { store.setConnectorEnabled(kind: "drive", enabled: $0, for: threadID) }
-                        ))
+                        ).selectionFeedback())
                         .labelsHidden()
                         .tint(Self.toggleTint)
                     } else {
@@ -728,7 +728,7 @@ struct AddToChatSheet: View {
                         Toggle("", isOn: Binding(
                             get: { githubOn },
                             set: { store.setConnectorEnabled(kind: "github", enabled: $0, for: threadID) }
-                        ))
+                        ).selectionFeedback())
                         .labelsHidden()
                         .tint(Self.toggleTint)
                     } else {
@@ -758,7 +758,7 @@ struct AddToChatSheet: View {
                     Toggle("", isOn: Binding(
                         get: { webOn },
                         set: { store.setConnectorEnabled(kind: "web", enabled: $0, for: threadID) }
-                    ))
+                    ).selectionFeedback())
                     .labelsHidden()
                     .tint(Self.toggleTint)
                 }
@@ -828,7 +828,7 @@ struct AddToChatSheet: View {
                         Toggle("", isOn: Binding(
                             get: { chapter.isEnabled },
                             set: { store.setManualChapterEnabled($0, id: chapter.id) }
-                        ))
+                        ).selectionFeedback())
                         .labelsHidden()
                         .tint(Self.toggleTint)
                     }

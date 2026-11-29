@@ -236,6 +236,7 @@ enum ChatPhotoPicker {
 
 @MainActor @Observable
 private final class ChatScrollUIState {
+    var unread = false
     var showJumpToLatest = false
 }
 
@@ -476,6 +477,7 @@ struct ChatScreen: View {
     @State private var skillDraftTarget: ProjectSkillTarget?
     @State private var memorySheetTarget: ProjectMemoryTarget?
     @State private var versionsTarget: ConversationPanelTarget?
+    @State private var pendingVersionID: UUID?
     @State private var messageBrowser: ChatMessageBrowserRequest?
     @State private var messageBrowserVisible = false
     @State private var pendingMessageJump: ChatMessageJump?
@@ -826,7 +828,8 @@ struct ChatScreen: View {
                         if phase == .interacting { flowerReplyID = nil }
                         transcriptPhase(phase)
                     }
-                    .onChange(of: store.activeThread?.messages.count) { _, _ in
+                    .onChange(of: store.activeThread?.messages.count) { old, new in
+                        if (new ?? 0) > (old ?? 0), !scrollBox.follows { scrollUIState.unread = true }
                         guard shouldFollowOutput else { return }
                         scrollBox.followGrowth(for: 1.2)
                         // Right after you send, the page glides up with your message.
@@ -853,8 +856,13 @@ struct ChatScreen: View {
         .environment(\.flowerMessageID, flowerReplyID)
         .overlayPreferenceValue(FlowerDestination.self) { anchors in
             GeometryReader { proxy in
-                if let id = flowerReplyID, let anchor = anchors[id], !reduceMotion {
-                    TravelingFlower(origin: flowerOrigin, destination: proxy[anchor]) {
+                if let id = flowerReplyID, !reduceMotion {
+                    let bounds = proxy.frame(in: .local)
+                    let dest = anchors[id].flatMap { anchor -> CGRect? in
+                        let rect = proxy[anchor]
+                        return bounds.intersects(rect) ? rect : nil
+                    }
+                    TravelingFlower(origin: flowerOrigin, destination: dest) {
                         if flowerReplyID == id { flowerReplyID = nil }
                     }.id(id)
                 }
@@ -895,6 +903,7 @@ struct ChatScreen: View {
         ) {
             transcriptWithPreviews.environmentObject(store).environmentObject(profile)
                 .environment(\.chatZoomSpace, zoomSpace).environment(\.motionLowPower, lowPower)
+                .environment(\.fileWorkDisplay, store.fileWork)
         } composer: {
             composer.fixedSize(horizontal: false, vertical: true)
                 .environment(\.motionLowPower, lowPower)
@@ -922,6 +931,7 @@ struct ChatScreen: View {
                         Image(systemName: "chevron.left")
                             .font(.system(size: SymbolSize.inline, weight: .regular))
                     }
+                    .buttonStyle(.glassPress)
                     .accessibilityLabel("返回项目 \(activeProject.name)")
                     .accessibilityIdentifier("chat-back-to-project")
                 }
@@ -939,12 +949,14 @@ struct ChatScreen: View {
                                 .lineLimit(1)
                         }
                     }
+                    .buttonStyle(.glassPress)
                     .accessibilityLabel("当前所属项目：\(activeProject.name)，点击返回项目")
                     .accessibilityIdentifier("chat-project-badge")
                 }
             } else {
                 ToolbarItem(placement: .topBarLeading) {
                     Button { focusComposer(false); openHistory() } label: { SidebarGlyph() }
+                        .buttonStyle(.glassPress)
                         .accessibilityLabel("打开历史对话")
                 }
             }
@@ -958,6 +970,7 @@ struct ChatScreen: View {
                     } label: {
                         Image(systemName: "doc.text").font(.system(size: SymbolSize.inline, weight: .regular))
                     }
+                    .buttonStyle(.glassPress)
                     .accessibilityLabel("项目成果与资料库")
                     .accessibilityIdentifier("workspace-sheet-button")
                 }
@@ -965,6 +978,7 @@ struct ChatScreen: View {
                 Button { store.createThread(in: store.activeThread?.projectID); followsOutput = true } label: {
                     Image(systemName: "square.and.pencil").font(.system(size: SymbolSize.inline, weight: .regular))
                 }
+                    .buttonStyle(.glassPress)
                     .accessibilityLabel("新建对话")
                 if !isEmptyPage || store.activeProject != nil { titleMenu }
             }
@@ -994,8 +1008,14 @@ struct ChatScreen: View {
         .sheet(item: $systemPromptTarget) { target in
             SystemPromptPickerSheet(threadID: target.threadID).environmentObject(store)
         }
-        .sheet(item: $versionsTarget) { target in
-            ConversationVersionsSheet(threadID: target.threadID).environmentObject(store)
+        .sheet(item: $versionsTarget, onDismiss: {
+            guard let targetID = pendingVersionID else { return }
+            pendingVersionID = nil
+            _ = store.selectConversationVersion(targetID)
+        }) { target in
+            ConversationVersionsSheet(threadID: target.threadID, onChoose: { id in
+                pendingVersionID = id
+            }).environmentObject(store)
         }
         .sheet(item: $skillDraftTarget) { target in
             ProjectSkillEditor(projectID: target.projectID, draft: target.draft).environmentObject(store)
@@ -1040,6 +1060,7 @@ struct ChatScreen: View {
 
     private func answerEnded(writingIn old: UUID?, now new: UUID?) {
         guard new == nil, let old, old == store.activeThreadID else { return }
+        flowerReplyID = nil
         // The answer's controls (or 重试) arrive below it: brought into view if you are at the end.
         scrollBox.followGrowth(for: 1.6)
         DispatchQueue.main.async {
@@ -1079,7 +1100,17 @@ struct ChatScreen: View {
         loadDraft()
         refreshContextStats()
         store.speech.stop()
-        systemPromptTarget = nil; versionsTarget = nil
+        systemPromptTarget = nil; versionsTarget = nil; pendingVersionID = nil
+        thinkingTarget = nil; agentTimelineTarget = nil
+        selectedSavedFile = nil; selectedDeliverable = nil
+        afterAttachmentDismissal = nil
+        showWorkspaceSheet = false; showAddToChatSheet = false; showVoiceDictationSheet = false
+        previewingDocument = nil; renaming = false
+        skillDraftTarget = nil; memorySheetTarget = nil
+        if let edited = editedMessage,
+           store.activeThread?.messages.contains(where: { $0.id == edited.id }) != true {
+            editedMessage = nil
+        }
         messageBrowser = nil; clearMessageNavigation()
         store.webSearchEnabled = false
         pendingSuggestedReply = nil
@@ -1088,6 +1119,7 @@ struct ChatScreen: View {
         visibleMessageCount = 40; followsOutput = true
         scrollBox.touch = nil
         scrollBox.followGrowth(for: 1.0)
+        scrollUIState.unread = false
         scrollUIState.showJumpToLatest = false
         StreamHaptics.shared.silence()
         justFinishedID = nil
@@ -1278,10 +1310,15 @@ struct ChatScreen: View {
                 // Equatable: only the message that changed redraws while an answer streams.
                 messageRow(message, threadID: threadID, isLast: message.id == lastID)
                     .background {
-                        if messageHighlight == message.id { MessageHitHighlight() }
+                        if messageHighlight == message.id {
+                            MessageHitHighlight {
+                                if messageHighlight == message.id { messageHighlight = nil }
+                            }
+                        }
                     }
             }
             .id(message.id)
+            .trackMotionVisibility(initiallyVisible: message.id == lastID)
             // Sent inside an animation: yours comes up out of the composer, the answer's
             // first line rises in under it.
             .transition(flowerReplyID != nil || reduceMotion ? .opacity : (message.role == .user ? .sent : .answerRow))
@@ -1332,7 +1369,10 @@ struct ChatScreen: View {
         SwipeTimestampRow(timeReveal: timeReveal, timestamp: timestamp) {
             if message.state == .streaming {
                 // The answer being written redraws on its own, without the rest of the page.
-                LiveMessageRow(live: store.live, message: message, onGrow: { StreamHaptics.shared.feed(from: $0) }) { shown in
+                LiveMessageRow(live: store.live, message: message, onGrow: { live in
+                    StreamHaptics.shared.feed(from: live)
+                    if !scrollBox.follows && !scrollUIState.unread { scrollUIState.unread = true }
+                }) { shown in
                     messageBody(shown, threadID: threadID, isLast: isLast)
                 }
             } else {
@@ -1384,7 +1424,8 @@ struct ChatScreen: View {
                     openSavedFile: { file in
                         focusComposer(false)
                         selectedSavedFile = file
-                    })
+                    },
+                    awaitingApproval: isLast && store.pendingApproval != nil && store.pendingApproval?.threadID == threadID)
             .equatable()
     }
 
@@ -1403,6 +1444,7 @@ struct ChatScreen: View {
     // 1.47.1: following the end of the conversation (see `TranscriptScrollBox`).
     private func transcriptMoved(from old: TranscriptGeometry, to new: TranscriptGeometry) {
         scrollBox.geometry = new
+        if new.distance < 28, scrollUIState.unread { scrollUIState.unread = false }
         // 「↓」 only once you have left the end, so it does not flash while a card or a
         // picture is being followed into view.
         let overflows = new.contentHeight > new.visibleHeight + 80
@@ -1498,7 +1540,7 @@ struct ChatScreen: View {
     private var projectPill: some View {
         let current = store.activeProject
         return Menu {
-            Picker("项目", selection: Binding(get: { store.activeThread?.projectID }, set: { chooseProject($0) })) {
+            Picker("项目", selection: Binding(get: { store.activeThread?.projectID }, set: { chooseProject($0) }).selectionFeedback()) {
                 Label("无项目", systemImage: "bubble.left").tag(UUID?.none)
                 ForEach(store.projects) { project in
                     Label(project.name, systemImage: project.isLocked ? "lock" : "folder").tag(Optional(project.id))
@@ -1579,7 +1621,7 @@ struct ChatScreen: View {
                     Toggle(isOn: Binding(
                         get: { thread.keepsOutOfMemory == true },
                         set: { store.setKeepsOutOfMemory($0, threadID: thread.id) }
-                    )) {
+                    ).selectionFeedback()) {
                         Label("这段对话不进记忆", systemImage: "eye.slash")
                     }
                 }
@@ -1587,7 +1629,7 @@ struct ChatScreen: View {
                     Toggle(isOn: Binding(
                         get: { store.isPureRoleplay(thread) },
                         set: { store.setPureRoleplay($0, for: thread.id) }
-                    )) {
+                    ).selectionFeedback()) {
                         Label("纯角色扮演模式", systemImage: "theatermasks")
                     }
                 }
@@ -1618,9 +1660,9 @@ struct ChatScreen: View {
     private var modelPillLabel: some View {
         HStack(spacing: 5) {
             Text(store.pillModelTitle).fontWeight(.medium).foregroundStyle(Ink.ink).lineLimit(1)
-                .contentTransition(.interpolate)
+                .contentTransition(reduceMotion ? .opacity : .interpolate)
             Text(store.pillEffortTitle).fontWeight(.regular).foregroundStyle(Ink.ink3)
-                .contentTransition(.interpolate)
+                .contentTransition(reduceMotion ? .opacity : .interpolate)
         }
         // A soft neutral capsule matching Claude iOS ("Opus 5.5 中等").
         .font(.system(size: 13.5)).monospacedDigit()
@@ -1628,7 +1670,6 @@ struct ChatScreen: View {
         .background(Ink.raised, in: Capsule())
         .contentShape(Capsule())
         .animation(Motion.snappy.motionSafe, value: store.pillModelTitle + store.pillEffortTitle)
-        .onChange(of: store.pillModelTitle + store.pillEffortTitle) { _, _ in Haptic.select() }
     }
 
     // The web switch: a slim muted globe beside the model pill. Turned on, the globe
@@ -1636,10 +1677,10 @@ struct ChatScreen: View {
     private var webToggleLabel: some View {
         HStack(spacing: Space.xs) {
             Image(systemName: "globe").font(.system(size: SymbolSize.inline, weight: .regular))
-                .symbolEffect(.bounce, value: store.webSearchEnabled)
+                .symbolEffect(.bounce, value: reduceMotion ? false : store.webSearchEnabled)
             if store.webSearchEnabled {
                 Text("联网").font(.system(size: 13, weight: .medium))
-                    .transition(.opacity.combined(with: .move(edge: .leading)))
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .leading)))
             }
         }
         .foregroundStyle(store.webSearchEnabled ? Ink.seal : Ink.ink3)
@@ -1649,6 +1690,7 @@ struct ChatScreen: View {
     }
 
     private func jumpToLatest() {
+        scrollUIState.unread = false
         clearMessageNavigation()
         followsOutput = true
         Haptic.tap()
@@ -2124,9 +2166,8 @@ struct ChatScreen: View {
             ghostBar
             if store.searchingThreadID == store.activeThreadID && store.isGenerating {
                 HStack(spacing: Space.s) {
-                    ThinkingMark(live: true, size: 14)
+                    ThinkingMark(live: false, size: 14)
                     Text("正在深度联网检索与核对正文…").font(TypeScale.caption).foregroundStyle(Ink.ink2)
-                        .shimmering()
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, Space.s)
@@ -2145,7 +2186,6 @@ struct ChatScreen: View {
             VStack(alignment: .leading, spacing: Space.m) {
                 if photoLoadThreadID != nil {
                     HStack(spacing: Space.s) {
-                        ProgressView()
                         Text(photoLoadThreadID == store.activeThreadID ? "正在读取图片…" : "正在为原对话读取图片…")
                             .font(TypeScale.tiny).foregroundStyle(Ink.ink3)
                         Spacer(minLength: 4)
@@ -2154,7 +2194,7 @@ struct ChatScreen: View {
                 }
                 if fileImportThreadID != nil {
                     HStack(spacing: Space.s) {
-                        ProgressView()
+                        LoadingPlaceholder().frame(width: 28, height: 8)
                         Text(fileImportProgress).font(TypeScale.tiny).foregroundStyle(Ink.ink3).lineLimit(2)
                         Spacer(minLength: 4)
                         Button("取消") { fileImportTask?.cancel() }.font(TypeScale.label)
@@ -2192,7 +2232,7 @@ struct ChatScreen: View {
                                     .buttonStyle(.pressFeedback)
                                     .zoomSource(Optional(doc.id), in: pendingDocZoom)
                                     Button {
-                                        withMotion(Motion.snappy) { pendingDocuments.removeAll { $0.id == doc.id } }
+                                        withMotion(Motion.list) { pendingDocuments.removeAll { $0.id == doc.id } }
                                     } label: {
                                         Image(systemName: "xmark")
                                             .font(.system(size: SymbolSize.accessory, weight: .regular))
@@ -2208,7 +2248,14 @@ struct ChatScreen: View {
                                 .padding(.vertical, 7)
                                 .background(Ink.raised, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
                                 .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).stroke(Ink.line, lineWidth: SurfaceStyle.rule))
-                                .transition(index < Motion.staggerLimit ? .attachment.animation(reduceMotion ? Motion.fade : Motion.lively.delay(Double(index) * Motion.stagger)) : .identity)
+                                .transition(
+                                    .asymmetric(
+                                        insertion: index < Motion.staggerLimit
+                                            ? AnyTransition.attachment.animation(reduceMotion ? Motion.fade : Motion.lively.delay(Double(index) * Motion.stagger))
+                                            : .identity,
+                                        removal: AnyTransition.attachment.animation(reduceMotion ? Motion.fade : Motion.snappy)
+                                    )
+                                )
                             }
                         }
                     }
@@ -2225,16 +2272,23 @@ struct ChatScreen: View {
                                     .frame(width: 64, height: 64)
                                     .clipShape(RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
                                     .overlay(alignment: .topTrailing) {
-                                        Button { withMotion(Motion.snappy) { pendingImages.removeAll { $0.id == item.id } } } label: {
+                                        Button { withMotion(Motion.list) { pendingImages.removeAll { $0.id == item.id } } } label: {
                                             Image(systemName: "xmark").font(.system(size: SymbolSize.accessory, weight: .regular))
                                                 .foregroundStyle(Ink.onSolid)
                                                 .frame(width: 20, height: 20).background(Ink.solid, in: Circle())
                                                 .padding(3).contentShape(Rectangle())
                                         }.buttonStyle(.pressFeedback).accessibilityLabel("移除这张图片")
                                     }
-                                    .transition(index < Motion.staggerLimit ? .attachment.animation(reduceMotion ? Motion.fade : Motion.lively.delay(Double(index) * Motion.stagger)) : .identity)
+                                    .transition(
+                                        .asymmetric(
+                                            insertion: index < Motion.staggerLimit
+                                                ? AnyTransition.attachment.animation(reduceMotion ? Motion.fade : Motion.lively.delay(Double(index) * Motion.stagger))
+                                                : .identity,
+                                            removal: AnyTransition.attachment.animation(reduceMotion ? Motion.fade : Motion.snappy)
+                                        )
+                                    )
                             }
-                            if loadingPhotos { ProgressView().frame(width: 64, height: 64) }
+                            if loadingPhotos { LoadingPlaceholder().frame(width: 64, height: 64) }
                         }
                     }
                     .transition(.barRise)
@@ -2330,14 +2384,14 @@ struct ChatScreen: View {
                             Text("联网通道：\(currentWebChannel.title)")
                         }
                         Section("服务") {
-                            Picker("服务", selection: Binding(get: { store.activeProvider }, set: { store.setProvider($0) })) {
+                            Picker("服务", selection: Binding(get: { store.activeProvider }, set: { store.setProvider($0) }).selectionFeedback()) {
                                 ForEach(AIProvider.allCases) { Text($0.title).tag($0) }
                             }.disabled(store.isGenerating)
                         }
                         if store.activeProvider == .colab {
                             Section("Colab") {
                                 Text(store.pillModelTitle)
-                                Toggle("思考", isOn: Binding(get: { store.activeChatSettings.colabOptions.thinking }, set: { store.setColabThinking($0) }))
+                                Toggle("思考", isOn: Binding(get: { store.activeChatSettings.colabOptions.thinking }, set: { store.setColabThinking($0) }).selectionFeedback())
                             }
                         } else if store.activeProvider == .compatible {
                             Section("其他模型（兼容端点）") {
@@ -2346,7 +2400,7 @@ struct ChatScreen: View {
                             }
                         } else if store.activeProvider == .chatGPT {
                             Section("ChatGPT 订阅") {
-                                Picker("模型", selection: Binding(get: { store.activeChatSettings.subscriptionModel }, set: { store.setSubscriptionModel($0) })) {
+                                Picker("模型", selection: Binding(get: { store.activeChatSettings.subscriptionModel }, set: { store.setSubscriptionModel($0) }).selectionFeedback()) {
                                     if !store.subscription.models.contains(where: { $0.slug == store.activeChatSettings.subscriptionModel }) {
                                         Text(store.activeChatSettings.subscriptionModel).tag(store.activeChatSettings.subscriptionModel)
                                     }
@@ -2354,7 +2408,7 @@ struct ChatScreen: View {
                                 }
                             }
                             Section("思考档位（对齐 Codex）") {
-                                Picker("思考", selection: Binding(get: { store.activeChatSettings.selectedSubscriptionEffort }, set: { store.setSubscriptionEffort($0) })) {
+                                Picker("思考", selection: Binding(get: { store.activeChatSettings.selectedSubscriptionEffort }, set: { store.setSubscriptionEffort($0) }).selectionFeedback()) {
                                     ForEach(store.subscription.availableEfforts(for: store.activeChatSettings.subscriptionModel)) { effort in
                                         Text(effort.menuLabel).tag(effort)
                                     }
@@ -2363,7 +2417,7 @@ struct ChatScreen: View {
                         } else {
                         Section { Text(Pricing.statusLabel()) }
                         Section("模型") {
-                            Picker("模型", selection: Binding(get: { store.activeChatSettings.model }, set: { store.setModel($0) })) {
+                            Picker("模型", selection: Binding(get: { store.activeChatSettings.model }, set: { store.setModel($0) }).selectionFeedback()) {
                                 ForEach(DeepSeekModel.allCases) { model in Text(model.title).tag(model) }
                             }
                         }
@@ -2372,7 +2426,7 @@ struct ChatScreen: View {
                                                             set: { value in
                                 if let effort = ThinkingEffort(rawValue: value) { store.setThinkingEffort(effort) }
                                 else if store.activeChatSettings.thinkingEnabled { store.toggleThinking() }
-                            })) {
+                            }).selectionFeedback()) {
                                 Text("Off").tag("off")
                                 ForEach(ThinkingEffort.allCases) { effort in Text(effort.title).tag(effort.rawValue) }
                             }
@@ -2581,7 +2635,7 @@ private struct SendButtonFace: View {
             Image(systemName: mode == .stop ? "stop.fill" : "arrow.up")
                 .font(.system(size: mode == .stop ? 11 : 14, weight: ready ? .semibold : .medium))
                 .foregroundStyle(mode == .stop ? Ink.ink : (ready ? Ink.sendGlyph : Ink.ink3.opacity(0.65)))
-                .contentTransition(.symbolEffect(.replace.downUp))
+                .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace.downUp))
         }
         .frame(width: 34, height: 34)
         .scaleEffect(reduceMotion || ready || mode == .stop ? 1 : 0.94)
@@ -2615,6 +2669,8 @@ private struct ChatFloatingControlsOverlay<ProjectMenu: View>: View {
     let canChooseProject: Bool
     @ViewBuilder let projectMenu: () -> ProjectMenu
     let jumpToLatest: () -> Void
+    @State private var lifted = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         let showJump = hasMessages && scrollUIState.showJumpToLatest
@@ -2635,6 +2691,19 @@ private struct ChatFloatingControlsOverlay<ProjectMenu: View>: View {
                             .contentShape(Circle())
                     }
                     .buttonStyle(.pressFeedback)
+                    .overlay(alignment: .topTrailing) {
+                        if scrollUIState.unread {
+                            Circle().fill(Ink.seal).frame(width: Motion.Navigation.dot, height: Motion.Navigation.dot)
+                                .padding(Space.xs).allowsHitTesting(false).transition(.opacity)
+                        }
+                    }
+                    .offset(y: lifted && !reduced ? -Motion.Navigation.unreadLift : 0)
+                    .onChange(of: scrollUIState.unread, initial: true) { _, unread in
+                        guard unread && !reduced else { lifted = false; return }
+                        withAnimation(Motion.quickFade, completionCriteria: .logicallyComplete) { lifted = true }
+                        completion: { withAnimation(Motion.pressUp) { lifted = false } }
+                    }
+                    .accessibilityValue(scrollUIState.unread ? "下方有新内容" : "")
                     .accessibilityLabel("一键回到最新消息")
                     .accessibilityIdentifier("chat-jump-to-latest")
                     .transition(.pop)
@@ -2650,11 +2719,12 @@ private struct SwipeTimestampRow<Content: View>: View {
     let timeReveal: SwipeTimeRevealModel
     let timestamp: Date?
     @ViewBuilder let content: () -> Content
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         let offset = timestamp == nil ? 0 : timeReveal.offset
         content()
-            .offset(x: Motion.reduced ? 0 : offset)
+            .offset(x: reduced ? 0 : offset)
             .overlay(alignment: .trailing) {
                 if let timestamp, offset < -Motion.Timestamp.start {
                     let progress = min(1.0, max(0.0, Double((-offset - Motion.Timestamp.start) / Motion.Timestamp.reveal)))
@@ -2663,7 +2733,7 @@ private struct SwipeTimestampRow<Content: View>: View {
                         .foregroundStyle(Ink.ink3)
                         .lineLimit(1)
                         .fixedSize()
-                        .offset(x: Motion.reduced ? 0 : 56 + offset)
+                        .offset(x: reduced ? 0 : 56 + offset)
                         .opacity(progress)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
@@ -2735,12 +2805,9 @@ private struct ChatMessageBrowser: View {
         .claudeGroupedListStyle()
     }
     private var emptyResults: some View {
-        VStack(alignment: .leading, spacing: Space.s) {
-            Text(request.mode == .bookmarks && term.isEmpty ? "还没有收藏消息" : "没有找到匹配的消息")
-                .font(TypeScale.body).foregroundStyle(Ink.ink)
-            Text(request.mode == .bookmarks && term.isEmpty ? "长按对话中的消息，选择「收藏消息」。" : "试试更短的关键词。")
-                .font(TypeScale.label).foregroundStyle(Ink.ink3)
-        }.padding(.vertical, 10).claudeCardRow()
+        QuietEmptyState(text: request.mode == .bookmarks && term.isEmpty ? "还没有收藏消息" : "没有找到匹配的消息")
+            .accessibilityHint(request.mode == .bookmarks ? "长按消息即可收藏" : "试试更短的关键词")
+            .claudeCardRow()
     }
     private func resultRow(_ message: ChatMessage) -> some View {
         ChatMessageMatchRow(message: message, query: term) { open(message.id) }
@@ -2838,6 +2905,7 @@ struct MessageView: View, Equatable {
     var openDeliverable: (ProjectDeliverable) -> Void = { _ in }
     var savedFiles: [SavedFile] = []
     var openSavedFile: (SavedFile) -> Void = { _ in }
+    var awaitingApproval = false
     @State private var selecting = false
     @State private var showSourcesSheet = false
     @Environment(\.chatZoomSpace) private var zoomSpace
@@ -2853,6 +2921,7 @@ struct MessageView: View, Equatable {
             && lhs.agentRecord == rhs.agentRecord
             && lhs.deliverables == rhs.deliverables
             && lhs.savedFiles == rhs.savedFiles
+            && lhs.awaitingApproval == rhs.awaitingApproval
     }
 
     private var documentArtifactTitle: String {
@@ -2950,7 +3019,7 @@ struct MessageView: View, Equatable {
         }
         .sheet(isPresented: $showDocumentArtifact) {
             ArtifactPreviewSheet(artifact: .document(markdown: message.content, title: documentArtifactTitle))
-                .zoomDestination(message.id, in: documentZoom)
+                .zoomDestination(message.id, in: supportsDocumentArtifact ? documentZoom : nil)
         }
     }
 
@@ -2963,7 +3032,7 @@ struct MessageView: View, Equatable {
             } else {
                 answerParts
                 if message.state == .streaming {
-                    StreamActivityView(message: message)
+                    StreamActivityView(message: message, foregroundWork: agentRecord?.isActive != true && !awaitingApproval, threadID: threadID)
                 } else {
                     let isEmptyFailure = message.state == .failed && message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     if isEmptyFailure {
@@ -3064,8 +3133,11 @@ struct MessageView: View, Equatable {
                             HStack(spacing: 5) {
                                 Image(systemName: "globe")
                                     .font(.system(size: SymbolSize.inline, weight: .regular))
-                                Text("\(sources.count) 个来源").modifier(SourceCountMotion(count: sources.count))
-                                    .font(.system(size: 13, weight: .regular))
+                                HStack(spacing: 0) {
+                                    Text("\(sources.count)").modifier(SourceCountMotion(count: sources.count))
+                                    Text(" 个来源")
+                                }
+                                .font(.system(size: 13, weight: .regular))
                                 Image(systemName: "chevron.right")
                                     .font(.system(size: SymbolSize.accessory, weight: .regular))
                                     .foregroundStyle(Ink.ink3.opacity(0.7))
@@ -3127,7 +3199,8 @@ struct MessageView: View, Equatable {
                 record: record,
                 toolItems: message.toolActivity ?? [],
                 signInDrive: signInDrive,
-                openTimeline: openAgentTimeline
+                openTimeline: openAgentTimeline,
+                awaitingApproval: awaitingApproval
             )
         }
         if !generatedImages.isEmpty {
@@ -3375,11 +3448,11 @@ private struct MarkdownTableBlockView: View, Equatable {
         } action: { _, next in withAnimation(Motion.fade) { edges = next } }
         .overlay {
             HStack(spacing: 0) {
-                LinearGradient(colors: [Ink.paper, .clear], startPoint: .leading, endPoint: .trailing)
-                    .frame(width: Motion.Message.tableEdge).opacity(edges.contains(.left) ? 0.8 : 0)
+                LinearGradient(colors: [Ink.ink, .clear], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: Motion.Message.tableEdge).opacity(edges.contains(.left) ? Motion.Message.tableEdgeOpacity : 0)
                 Spacer(minLength: 0)
-                LinearGradient(colors: [.clear, Ink.paper], startPoint: .leading, endPoint: .trailing)
-                    .frame(width: Motion.Message.tableEdge).opacity(edges.contains(.right) ? 0.8 : 0)
+                LinearGradient(colors: [.clear, Ink.ink], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: Motion.Message.tableEdge).opacity(edges.contains(.right) ? Motion.Message.tableEdgeOpacity : 0)
             }.allowsHitTesting(false).accessibilityHidden(true)
         }
     }
@@ -3487,30 +3560,32 @@ struct CopyGlyphButton: View {
     let text: () -> String
     @State private var copied = false
     @State private var resetTask: Task<Void, Never>?
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         Button {
             UIPasteboard.general.string = text()
             Haptic.success()
-            withAnimation(Motion.reduced ? Motion.fade : Motion.snappy) { copied = true }
+            withAnimation(reduced ? Motion.fade : Motion.snappy) { copied = true }
             resetTask?.cancel()
             resetTask = Task { @MainActor in
                 try? await Task.sleep(for: Motion.Message.copiedHold)
                 guard !Task.isCancelled else { return }
-                withMotion(Motion.snappy) { copied = false }
+                withAnimation(reduced ? Motion.fade : Motion.snappy) { copied = false }
             }
         } label: {
             ZStack {
                 ClaudeActionGlyph(kind: .copy, size: size, lineWidth: lineWidth)
                     .opacity(copied ? 0 : 1)
-                    .scaleEffect(Motion.reduced ? 1 : (copied ? 0.6 : 1))
+                    .scaleEffect(reduced ? 1 : (copied ? 0.6 : 1))
                 ClaudeActionGlyph(kind: .copied, size: size, lineWidth: lineWidth)
                     .opacity(copied ? 1 : 0)
-                    .scaleEffect(Motion.reduced ? 1 : (copied ? 1 : 0.4))
+                    .scaleEffect(reduced ? 1 : (copied ? 1 : 0.4))
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.glyphPress)
+        .onDisappear { resetTask?.cancel(); resetTask = nil; copied = false }
         .accessibilityLabel(copied ? "已复制" : label)
     }
 }

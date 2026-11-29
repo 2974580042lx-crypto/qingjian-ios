@@ -221,9 +221,10 @@ final class NavigationUITests: XCTestCase {
         capture(app, name: "clean-history-after-edit")
     }
 
-    @MainActor private func launchLongChat() -> XCUIApplication {
+    @MainActor private func launchLongChat(traceDrawer: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-preview", "--preview-long", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        if traceDrawer { app.launchArguments.append("--trace-sidebar-pan") }
         app.launch()
         XCTAssertTrue(app.scrollViews["chat-scroll"].waitForExistence(timeout: 8))
         return app
@@ -237,14 +238,14 @@ final class NavigationUITests: XCTestCase {
     }
 
     @MainActor func testRightHalfSwipeOpensAndClosesSidebar() {
-        let app = launchLongChat()
+        let app = launchLongChat(traceDrawer: true)
         let close = app.buttons["sidebar-new-chat"]
         XCTAssertFalse(close.isHittable, "The sidebar starts closed.")
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.43))
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.43))
         start.press(forDuration: 0.02, thenDragTo: end)
         let opened = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: close)
-        XCTAssertEqual(XCTWaiter.wait(for: [opened], timeout: 4), .completed, "A right-half swipe must open the sidebar without starting at the edge.")
+        XCTAssertEqual(XCTWaiter.wait(for: [opened], timeout: 4), .completed, "A right-half swipe must open the sidebar. Gesture events: \(app.windows.firstMatch.identifier). \(app.debugDescription)")
         capture(app, name: "sidebar-opened-from-right-half")
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.66, dy: 0.43))
             .press(forDuration: 0.02, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.43)))

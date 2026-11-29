@@ -28,13 +28,13 @@ struct SubscriptionSettingsSection: View {
                     HStack { Text(connection.loadingModels ? "正在读取模型…" : "刷新账号模型"); Spacer(); if connection.loadingModels { ProgressView() } }
                 }.disabled(connection.busy || requestInProgress)
                 if !connection.models.isEmpty {
-                    Picker("默认模型", selection: Binding(get: { selected }, set: { model = $0 })) {
+                    Picker("默认模型", selection: Binding(get: { selected }, set: { model = $0 }).selectionFeedback()) {
                         if !connection.models.contains(where: { $0.slug == selected }) { Text("请选择可用模型").tag(selected) }
                         ForEach(connection.models) { item in Text(item.displayName).tag(item.slug) }
                     }.accessibilityIdentifier("subscription-model-picker")
                         .disabled(connection.busy || requestInProgress)
                 }
-                Toggle("我已关闭额外 credits 使用", isOn: Binding(get: { connection.includedUsageConfirmed }, set: { connection.confirmIncludedUsage($0) }))
+                Toggle("我已关闭额外 credits 使用", isOn: Binding(get: { connection.includedUsageConfirmed }, set: { connection.confirmIncludedUsage($0) }).selectionFeedback())
                     .tint(Ink.seal)
                     .accessibilityIdentifier("subscription-included-usage")
                     .disabled(connection.busy || requestInProgress)

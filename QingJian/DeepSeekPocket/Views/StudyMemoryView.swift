@@ -353,7 +353,7 @@ private struct StudyRecordEditor: View {
         NavigationStack {
             Form {
                 Group {
-                Picker("栏目", selection: $category) {
+                Picker("栏目", selection: $category.selectionFeedback()) {
                     ForEach(store.project(projectID)?.studySubject?.categories ?? [], id: \.self) { Text($0).tag($0) }
                 }
                 TextEditor(text: $text).frame(minHeight: 180)

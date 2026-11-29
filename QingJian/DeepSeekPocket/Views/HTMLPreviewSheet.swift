@@ -173,6 +173,7 @@ struct ArtifactCardView: View {
 struct ArtifactPreviewSheet: View {
     let artifact: ArtifactKind
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var mode: ViewMode
     @State private var reloadToken = UUID()
     @State private var copied = false
@@ -224,7 +225,7 @@ struct ArtifactPreviewSheet: View {
                 }
                 if artifact.supportsDualMode {
                     ToolbarItem(placement: .principal) {
-                        Picker("", selection: $mode) {
+                        Picker("", selection: $mode.selectionFeedback()) {
                             Text(isDocument ? "阅读" : "预览").tag(ViewMode.preview)
                             Text(isDocument ? "原文" : "代码").tag(ViewMode.source)
                         }
@@ -277,7 +278,7 @@ struct ArtifactPreviewSheet: View {
     private func copyAll() {
         UIPasteboard.general.string = artifact.rawText
         Haptic.success()
-        withAnimation(Motion.reduced ? Motion.fade : Motion.snappy) { copied = true }
+        withAnimation(reduced ? Motion.fade : Motion.snappy) { copied = true }
         copyReset?.cancel()
         copyReset = Task { @MainActor in
             try? await Task.sleep(for: Motion.Message.copiedHold)
@@ -402,7 +403,12 @@ struct WebSourcesSheet: View {
             .navigationTitle("联网来源 · \(sources.count)")
             .toolbar {
                 ToolbarItem(placement: .principal) {
-                    Text("联网来源 · \(sources.count)").modifier(SourceCountMotion(count: sources.count))
+                    HStack(spacing: 0) {
+                        Text("联网来源 · ")
+                        Text("\(sources.count)").modifier(SourceCountMotion(count: sources.count))
+                    }
+                    .font(TypeScale.ui(17, weight: .semibold))
+                    .foregroundStyle(Ink.ink)
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
@@ -420,11 +426,16 @@ struct WebSourcesSheet: View {
 
 /// Ephemeral gallery for ChatGPT-generated images: displays high-res preview with one-tap
 /// "Save to Photos" without storing into chat persistence or cloud backups.
+private struct GeneratedImageTarget: Identifiable {
+    let url: URL
+    var id: URL { url }
+}
+
 @MainActor
 struct GeneratedImagesGalleryView: View {
     @Namespace private var galleryZoom
     let urls: [URL]
-    @State private var fullScreenURL: URL?
+    @State private var fullScreenTarget: GeneratedImageTarget?
     @State private var savedURLs: Set<URL> = []
     @State private var saveError: String?
 
@@ -433,7 +444,7 @@ struct GeneratedImagesGalleryView: View {
             ForEach(urls, id: \.self) { url in
                 if let uiImage = UIImage(contentsOfFile: url.path) {
                     ZStack(alignment: .bottomTrailing) {
-                        Button { fullScreenURL = url } label: {
+                        Button { fullScreenTarget = GeneratedImageTarget(url: url) } label: {
                             Image(uiImage: uiImage)
                                 .resizable()
                                 .scaledToFit()
@@ -445,7 +456,7 @@ struct GeneratedImagesGalleryView: View {
                                 )
                         }
                         .buttonStyle(.pressFeedback)
-                    .zoomSource(url, in: galleryZoom)
+                        .zoomSource(url, in: galleryZoom)
 
                         Button {
                             saveImage(url)
@@ -470,27 +481,34 @@ struct GeneratedImagesGalleryView: View {
                 .font(TypeScale.tiny)
                 .foregroundStyle(Ink.ink3)
         }
-        .sheet(isPresented: Binding(get: { fullScreenURL != nil }, set: { if !$0 { fullScreenURL = nil } })) {
-            if let url = fullScreenURL, let img = UIImage(contentsOfFile: url.path) {
-                NavigationStack {
-                    Image(uiImage: img)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(Color(white: 0.06).ignoresSafeArea())
-                        .toolbar {
-                            ToolbarItem(placement: .topBarLeading) {
-                                Button("关闭") { fullScreenURL = nil }.foregroundStyle(.white)
-                            }
-                            ToolbarItem(placement: .topBarTrailing) {
-                                Button(savedURLs.contains(url) ? "已存相册" : "保存到相册") { saveImage(url) }
-                                    .foregroundStyle(.white)
-                            }
-                        }
-                        .toolbarBackground(.hidden, for: .navigationBar)
+        .sheet(item: $fullScreenTarget) { target in
+            let url = target.url
+            NavigationStack {
+                Group {
+                    if let img = UIImage(contentsOfFile: url.path) {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFit()
+                    } else {
+                        Text("预览图已过期")
+                            .font(TypeScale.caption)
+                            .foregroundStyle(.white.opacity(0.7))
+                    }
                 }
-                .zoomDestination(url, in: galleryZoom)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(white: 0.06).ignoresSafeArea())
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("关闭") { fullScreenTarget = nil }.foregroundStyle(.white)
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(savedURLs.contains(url) ? "已存相册" : "保存到相册") { saveImage(url) }
+                            .foregroundStyle(.white)
+                    }
+                }
+                .toolbarBackground(.hidden, for: .navigationBar)
             }
+            .zoomDestination(url, in: galleryZoom)
         }
         .alert("未能保存到相册", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
             Button("知道了") { saveError = nil }

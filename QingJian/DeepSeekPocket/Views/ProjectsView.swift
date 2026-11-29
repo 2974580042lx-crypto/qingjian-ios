@@ -32,6 +32,8 @@ private extension View {
 
 @MainActor
 struct ProjectsView: View {
+    @Namespace private var projectZoom
+    @State private var zoomedProject: UUID?
     @State private var restoringStudy = false
     @State private var archivedStudy: [StudyArchivedProject] = []
     @EnvironmentObject private var store: AppStore
@@ -47,20 +49,21 @@ struct ProjectsView: View {
     init(opened: @escaping () -> Void, initialProjectID: UUID? = nil, initiallyUnlocked: Bool = false) {
         self.opened = opened
         self.initialProjectID = initialProjectID
-        self._path = State(initialValue: (initiallyUnlocked && initialProjectID != nil) ? [initialProjectID!] : [])
+        self._path = State(initialValue: initiallyUnlocked ? initialProjectID.map { [$0] } ?? [] : [])
     }
 
     var body: some View {
         NavigationStack(path: $path) {
             List {
                 if store.projects.isEmpty {
+                    QuietEmptyState(text: "还没有项目").listRowSeparator(.hidden)
                     Text("项目有自己的指令、资料和默认模型。项目里的对话只在项目中出现，不会进侧栏的「最近」。")
                         .font(TypeScale.note).foregroundStyle(Ink.ink3)
                         .listRowBackground(Ink.paper)
                         .listRowSeparator(.hidden)
                 } else {
-                    ForEach(store.projects) { project in
-                        Button { open(project.id) } label: {
+                    ForEach(Array(store.projects.enumerated()), id: \.element.id) { index, project in
+                        Button { open(project.id, fromRow: true) } label: {
                             HStack(spacing: 14) {
                                 ClaudeIconBadge(
                                     systemName: project.isLocked ? "lock" : (project.studySubject != nil ? "graduationcap" : "folder"),
@@ -82,7 +85,9 @@ struct ProjectsView: View {
                         .buttonStyle(.pressFeedback)
                         .listRowBackground(Ink.paper)
                         .listRowSeparatorTint(Ink.line.opacity(0.6))
-                        .accessibilityIdentifier("project-row")
+                        .zoomSource(project.id, in: projectZoom)
+                    .arrive(delay: Double(index) * Motion.stagger, distance: Motion.Project.entryOffset, active: index < Motion.staggerLimit, animation: Motion.list)
+                    .accessibilityIdentifier("project-row")
                     }
                 }
             }
@@ -104,14 +109,17 @@ struct ProjectsView: View {
                     .accessibilityLabel("新建项目")
                 }
             }
-            .navigationDestination(for: UUID.self) { id in ProjectPageView(projectID: id, opened: opened) }
+            .navigationDestination(for: UUID.self) { id in
+                ProjectPageView(projectID: id, opened: opened)
+                    .zoomDestination(id, in: zoomedProject == id ? projectZoom : nil)
+            }
             .alert("新建项目", isPresented: $creating) {
                 TextField("项目名称", text: $newName)
                 Button("取消", role: .cancel) { }
-                Button("创建") { if let id = store.createProject(name: newName) { path.append(id) } }
+                Button("创建") { if let id = store.createProject(name: newName) { zoomedProject = nil; path.append(id) } }
             }
             .sheet(isPresented: $designing) {
-                ProjectDesignerView(projectID: nil) { id in path.append(id) }.environmentObject(store)
+                ProjectDesignerView(projectID: nil) { id in zoomedProject = nil; path.append(id) }.environmentObject(store)
             }
             .errorAlert(store)
             .sheet(isPresented: $restoringStudy) {
@@ -144,16 +152,23 @@ struct ProjectsView: View {
                 if store.isLocked(initialProjectID) {
                     open(initialProjectID)
                 } else if store.project(initialProjectID) != nil {
+                    zoomedProject = nil
                     path = [initialProjectID]
                 }
             } else if ProcessInfo.processInfo.arguments.contains("--preview-project"), let first = store.projects.first {
+                zoomedProject = nil
                 path = [first.id]
             }
         }
     }
 
-    private func open(_ id: UUID) {
-        Task { if await ProjectLock.open(id, store: store) { path.append(id) } }
+    private func open(_ id: UUID, fromRow: Bool = false) {
+        Task {
+            if await ProjectLock.open(id, store: store), path.isEmpty {
+                zoomedProject = fromRow ? id : nil
+                path.append(id)
+            }
+        }
     }
 }
 
@@ -541,11 +556,13 @@ struct ProjectFilesView: View {
     @State private var choosingFiles = false
     @State private var importTask: Task<Void, Never>?
     @State private var importProgress = ""
+    @State private var importFeedback = FileImportFeedback()
     @State private var importReport: String?
     @State private var search = ""
     @State private var editingDocument: ProjectDocument?
     @State private var importingLibrary = false
     @State private var libraryProgress = ""
+    @State private var libraryFeedback = FileImportFeedback()
     @State private var libraryReport: String?
     @State private var libraryTask: Task<Void, Never>?
     @State private var previewingLibraryDoc: ProjectWorkspaceSheet.LibrarySectionPreview?
@@ -618,13 +635,15 @@ struct ProjectFilesView: View {
                 .disabled(project == nil || !store.canPersist || importingLibrary)
                 if importingLibrary {
                     HStack(spacing: 10) {
-                        ProgressView()
-                        Text(libraryProgress).font(TypeScale.label).lineLimit(2)
+                        ImportProgressLabel(text: libraryProgress, fraction: libraryFeedback.fraction)
                     }
                     Button("取消剩余建库", role: .cancel) { libraryTask?.cancel() }
                 }
                 if let libraryReport {
-                    Text(libraryReport).font(TypeScale.label).textSelection(.enabled)
+                    HStack(alignment: .top, spacing: Space.s) {
+                        if libraryFeedback.receipt == libraryReport { CompletionTick().padding(.top, 2) }
+                        Text(libraryReport).font(TypeScale.label).textSelection(.enabled)
+                    }
                     Button("收起结果") { self.libraryReport = nil }
                 }
             } header: {
@@ -654,7 +673,7 @@ struct ProjectFilesView: View {
                             updateDocuments { documents in
                                 if let i = documents.firstIndex(where: { $0.id == document.id }) { documents[i].isIncluded = value }
                             }
-                        }))
+                        }).selectionFeedback())
                         .labelsHidden().fixedSize().tint(Ink.seal)
                         .accessibilityLabel("提问时引用《\(document.name)》")
                         .disabled(!store.canPersist)
@@ -682,13 +701,16 @@ struct ProjectFilesView: View {
             }
             if importing {
                 Section {
-                    HStack(spacing: Space.m) { ProgressView(); Text(importProgress).font(TypeScale.label).lineLimit(2) }
+                    HStack(spacing: Space.m) { ImportProgressLabel(text: importProgress, fraction: importFeedback.fraction) }
                     Button("取消剩余导入", role: .cancel) { importTask?.cancel() }
                 } footer: { Text("文件逐份读取并保存；取消时已导入的资料会保留。") }
             }
             if let importReport {
                 Section("导入结果") {
-                    Text(importReport).font(TypeScale.label).textSelection(.enabled)
+                    HStack(alignment: .top, spacing: Space.s) {
+                        if importFeedback.receipt == importReport { CompletionTick().padding(.top, 2) }
+                        Text(importReport).font(TypeScale.label).textSelection(.enabled)
+                    }
                     Button("收起结果") { self.importReport = nil }
                 }
             }
@@ -747,6 +769,7 @@ struct ProjectFilesView: View {
         ) { urls in
             guard !urls.isEmpty else { return }
             importingLibrary = true
+            libraryFeedback = FileImportFeedback()
             libraryTask = Task { @MainActor in
                 var importedCount = 0
                 var lines: [String] = []
@@ -754,10 +777,14 @@ struct ProjectFilesView: View {
                     importingLibrary = false
                     libraryTask = nil
                     libraryProgress = ""
+                    libraryFeedback.fraction = nil
                     libraryReport = "已建库导入 \(importedCount) / \(urls.count) 份大文献。\n\n" + lines.joined(separator: "\n")
+                    libraryFeedback.receipt = importedCount == urls.count && importedCount > 0 && !Task.isCancelled ? libraryReport : nil
                 }
                 for (index, url) in urls.enumerated() {
                     if Task.isCancelled { break }
+                    libraryFeedback.completed(index, of: urls.count)
+                    defer { if !Task.isCancelled { libraryFeedback.completed(index + 1, of: urls.count) } }
                     libraryProgress = "\(index + 1) / \(urls.count) · 建库中：\(url.lastPathComponent)"
                     do {
                         let res = try await store.importLibraryDocument(projectID: projectID, url: url)
@@ -790,19 +817,22 @@ struct ProjectFilesView: View {
 
     private func beginImport(_ urls: [URL]) {
         guard !urls.isEmpty, !importing else { return }
-        importing = true; importReport = nil
+        importing = true; importReport = nil; importFeedback = FileImportFeedback()
         importTask = Task { @MainActor in
             var imported = 0
             var lines: [String] = []
             defer {
-                importing = false; importTask = nil; importProgress = ""
+                importing = false; importTask = nil; importProgress = ""; importFeedback.fraction = nil
                 importReport = "已导入 \(imported) / \(urls.count) 份资料。\n\n" + lines.joined(separator: "\n\n")
+                importFeedback.receipt = imported == urls.count && imported > 0 && !Task.isCancelled ? importReport : nil
             }
             for (index, url) in urls.enumerated() {
                 if Task.isCancelled {
                     lines.append("已取消，余下\(urls.count - index)份未导入；此前成功的资料已保留。")
                     break
                 }
+                importFeedback.completed(index, of: urls.count)
+                defer { if !Task.isCancelled { importFeedback.completed(index + 1, of: urls.count) } }
                 importProgress = "\(index + 1) / \(urls.count) · \(url.lastPathComponent)"
                 do {
                     guard project != nil, store.canPersist else { throw ChatError.server("项目已上锁、被删除或暂时不能保存，请重新打开后导入。") }
@@ -984,7 +1014,7 @@ private struct ProjectDocumentEditor: View {
                             .accessibilityIdentifier("project-document-text")
                     } header: { Text("正文 · \(text.count.formatted()) / \(ChatProject.documentCharacterLimit.formatted()) 字") }
                     Section {
-                        Toggle("提问时引用这份资料", isOn: $isIncluded).tint(Ink.seal)
+                        Toggle("提问时引用这份资料", isOn: $isIncluded.selectionFeedback()).tint(Ink.seal)
                     } footer: {
                         Text("保存后启用资料合计：\(includedCharacters.formatted()) / \(ChatProject.documentCharacterLimit.formatted()) 字。关闭引用仍会保留资料。")
                     }
@@ -1248,7 +1278,7 @@ struct AllChatsView: View {
             .confirmationDialog("删除选中的 \(selection.count) 个对话？", isPresented: $confirmDelete, titleVisibility: .visible) {
                 Button("删除", role: .destructive) {
                     let deletable = selection.filter { $0 != store.generatingThreadID }
-                    store.deleteThreads(deletable)
+                    withMotion(Motion.list) { store.deleteThreads(deletable) }
                     selection = []; editMode = .inactive
                 }
             } message: { Text("附带的图片会一起删除，用量记录不受影响。") }
@@ -1288,13 +1318,14 @@ struct AllChatsView: View {
     }
 
     private func move(to projectID: UUID?) {
-        store.moveThreads(selection, to: projectID)
+        withMotion(Motion.list) { store.moveThreads(selection, to: projectID) }
         selection = []
         withAnimation { editMode = .inactive }
     }
 }
 
 // 「让 AI 帮我建项目」 and 「让 AI 调整项目」: describe it, review the result, then save.
+@MainActor
 struct ProjectDesignerView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
@@ -1302,8 +1333,13 @@ struct ProjectDesignerView: View {
     let projectID: UUID?
     var created: (UUID) -> Void = { _ in }
 
+    private enum DesignField: Hashable { case name, instructions }
+    @FocusState private var focusedField: DesignField?
     @State private var wish = ""
     @State private var draft: ProjectDraft?
+    @State private var nameRevision = 0
+    @State private var detailsRevision = 0
+    @State private var switchesRevision = 0
     @State private var working = false
     @State private var issue: String?
     @State private var task: Task<Void, Never>?
@@ -1383,31 +1419,37 @@ struct ProjectDesignerView: View {
     @ViewBuilder private var previewSection: some View {
         if let binding = Binding($draft) {
             VStack(alignment: .leading, spacing: 14) {
-                if !binding.wrappedValue.summary.isEmpty {
-                    Text(binding.wrappedValue.summary).font(TypeScale.serif(15)).foregroundStyle(Ink.ink2)
-                }
                 field("名称") {
                     TextField("项目名称", text: binding.name).font(TypeScale.serif(17))
+                        .focused($focusedField, equals: .name)
                         .padding(Space.m).background(Ink.raised, in: InkRounded(radius: Radius.card))
                 }
-                VStack(alignment: .leading, spacing: Space.xs) {
-                    if store.canUsePureRoleplay(projectID.flatMap { store.project($0) }) {
-                        Toggle("纯角色扮演模式", isOn: binding.pureRoleplay)
-                        Toggle("跨对话备忘", isOn: binding.autoMemory)
-                        if usesChatGPT {
-                            Text("ChatGPT 项目关掉这里即停止自动整理。").font(TypeScale.tiny).foregroundStyle(Ink.ink3)
-                        }
-                    }
-                    Toggle("告诉角色时间流逝", isOn: binding.timeAwareness)
+                .modifier(DesignFieldReveal(revision: nameRevision, index: 0, immediate: focusedField == .name))
+                if !binding.wrappedValue.summary.isEmpty {
+                    Text(binding.wrappedValue.summary).font(TypeScale.note).foregroundStyle(Ink.ink2)
+                        .modifier(DesignFieldReveal(revision: detailsRevision, index: 1, immediate: focusedField != nil))
                 }
-                .font(TypeScale.serif(17)).tint(Ink.seal)
                 field("指令（\(binding.wrappedValue.instructions.count) 字）") {
                     TextEditor(text: binding.instructions)
+                        .focused($focusedField, equals: .instructions)
                         .font(TypeScale.serif(15)).scrollContentBackground(.hidden)
                         .frame(minHeight: 280)
                         .padding(Space.m).background(Ink.raised, in: InkRounded(radius: Radius.card))
                         .accessibilityIdentifier("project-designer-instructions")
                 }
+                .modifier(DesignFieldReveal(revision: detailsRevision, index: 1, immediate: focusedField == .instructions))
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    if store.canUsePureRoleplay(projectID.flatMap { store.project($0) }) {
+                        Toggle("纯角色扮演模式", isOn: binding.pureRoleplay.selectionFeedback())
+                        Toggle("跨对话备忘", isOn: binding.autoMemory.selectionFeedback())
+                        if usesChatGPT {
+                            Text("ChatGPT 项目关掉这里即停止自动整理。").font(TypeScale.tiny).foregroundStyle(Ink.ink3)
+                        }
+                    }
+                    Toggle("告诉角色时间流逝", isOn: binding.timeAwareness.selectionFeedback())
+                }
+                .font(TypeScale.serif(17)).tint(Ink.seal)
+                .modifier(DesignFieldReveal(revision: switchesRevision, index: 2))
                 if !adjusting {
                     field("初始记忆") {
                         TextEditor(text: binding.memory)
@@ -1433,6 +1475,7 @@ struct ProjectDesignerView: View {
     }
 
     private func generate() {
+        guard !working else { return }
         let request = wish
         let base = draft ?? original
         issue = nil
@@ -1444,6 +1487,9 @@ struct ProjectDesignerView: View {
                 try Task.checkCancellation()
                 // Adjusting never rewrites the project's saved memory.
                 if adjusting, let original { result.memory = original.memory }
+                if draft?.name != result.name { nameRevision += 1 }
+                if draft?.instructions != result.instructions || draft?.memory != result.memory || draft?.summary != result.summary { detailsRevision += 1 }
+                if draft?.pureRoleplay != result.pureRoleplay || draft?.autoMemory != result.autoMemory || draft?.timeAwareness != result.timeAwareness { switchesRevision += 1 }
                 draft = result
                 wish = ""
             } catch is CancellationError {
@@ -1461,5 +1507,30 @@ struct ProjectDesignerView: View {
             dismiss()
             created(id)
         }
+    }
+}
+
+private struct DesignFieldReveal: ViewModifier {
+    let revision: Int
+    let index: Int
+    var immediate = false
+    @State private var shown = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    func body(content: Content) -> some View {
+        content.opacity(shown || immediate ? 1 : 0.01)
+            .onChange(of: immediate) { _, now in
+                if now && !shown { withAnimation(Motion.quickFade) { shown = true } }
+            }
+            .task(id: revision) {
+                guard !immediate else { shown = true; return }
+                var instant = Transaction()
+                instant.disablesAnimations = true
+                withTransaction(instant) { shown = false }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                withAnimation(reduced ? Motion.fade : Motion.snappy.delay(Double(index) * Motion.Project.formInterval)) {
+                    shown = true
+                }
+            }
     }
 }

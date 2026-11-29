@@ -150,7 +150,10 @@ struct KeyboardChatLayout<Transcript: View, Composer: View>: UIViewControllerRep
             let shift = Motion.reduced ? 0 : direction * Motion.ThreadSwap.distance
             transcriptHost.view.alpha = 0
             transcriptHost.view.transform = CGAffineTransform(translationX: shift, y: 0)
-            let animator = UIViewPropertyAnimator(duration: Motion.ThreadSwap.duration, dampingRatio: Motion.ThreadSwap.damping) { [weak self, weak layer] in
+            let animator = UIViewPropertyAnimator(
+                duration: Motion.reduced ? Motion.Appearance.duration : Motion.ThreadSwap.duration,
+                dampingRatio: Motion.reduced ? 1 : Motion.ThreadSwap.damping
+            ) { [weak self, weak layer] in
                 layer?.alpha = 0
                 layer?.transform = CGAffineTransform(translationX: -shift, y: 0)
                 self?.transcriptHost.view.alpha = 1
@@ -189,6 +192,9 @@ struct KeyboardChatLayout<Transcript: View, Composer: View>: UIViewControllerRep
                 }
             }
             guard let scroll = transcriptScroll else { return }
+            if outgoing != nil && (scroll.isTracking || scroll.isDragging) {
+                clearSwap()
+            }
             scroll.contentInsetAdjustmentBehavior = .never
             scroll.topEdgeEffect.isHidden = false
             scroll.topEdgeEffect.style = .soft

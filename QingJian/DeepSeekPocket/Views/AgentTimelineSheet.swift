@@ -11,10 +11,27 @@ struct AgentTimelineTarget: Identifiable, Equatable {
 @MainActor
 struct AgentWorkingSummaryRow: View {
     @Environment(\.chatZoomSpace) private var zoomSpace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let record: AgentRunRecord
     let toolItems: [ToolActivity]
     let signInDrive: () -> Void
     let openTimeline: () -> Void
+    var awaitingApproval = false
+
+    private var lastEventStep: AgentTimelineStep? {
+        record.steps.last(where: { $0.kind == .event })
+    }
+
+    private var summaryStatus: ToolActivity.Status {
+        if let step = lastEventStep {
+            if step.status == .failed || step.status == .declined || step.status == .needsSignIn {
+                return step.status
+            }
+            if record.isActive { return .running }
+            return step.status
+        }
+        return record.isActive ? .running : .done
+    }
 
     private var needsDriveSignIn: Bool {
         toolItems.contains { $0.status == .needsSignIn && $0.kind != "github" }
@@ -29,6 +46,9 @@ struct AgentWorkingSummaryRow: View {
     }
 
     var body: some View {
+        let eventStep = lastEventStep
+        let status = summaryStatus
+        let isSearchCount = !reduceMotion && eventStep?.icon == .search
         VStack(alignment: .leading, spacing: Space.s) {
             Button {
                 Haptic.tap()
@@ -37,20 +57,17 @@ struct AgentWorkingSummaryRow: View {
                 HStack(alignment: .center, spacing: 7) {
                     // 1.47: while it works, the flower breathes and light passes over the step
                     // it is on; each new step crossfades in rather than replacing the last.
-                    if let step = record.steps.last(where: { $0.kind == .event }) {
-                        StepOutcomeGlyph(status: step.status) {
-                            ThinkingMark(live: record.phase == .running && step.status == .running, size: 13)
+                    if eventStep != nil || record.isActive {
+                        StepOutcomeGlyph(status: status) {
+                            summaryGlyph(status: status, step: eventStep)
                         }.frame(width: 13, height: 13)
-                    } else if record.isActive {
-                        ThinkingMark(live: record.phase == .running, size: 13)
                     }
                     Text(record.summaryLine)
                         .font(.system(size: 15, weight: .regular))
                         .foregroundStyle(Ink.ink3)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                        .contentTransition(!Motion.reduced && record.steps.last?.icon == .search ? .numericText() : .opacity)
-                        .shimmering(record.phase == .running)
+                        .contentTransition(isSearchCount ? .numericText() : .opacity)
                     Image(systemName: "chevron.right")
                         .font(.system(size: SymbolSize.accessory, weight: .regular))
                         .foregroundStyle(Ink.ink3.opacity(0.85))
@@ -60,8 +77,8 @@ struct AgentWorkingSummaryRow: View {
             }
             .buttonStyle(.pressFeedback)
             .zoomSource(ChatZoomSource.timeline(record.messageID), in: zoomSpace)
-            .modifier(StepChangeFeedback(status: record.steps.last?.status ?? .done))
-            .animation(Motion.fade.motionSafe, value: record.summaryLine)
+            .modifier(StepChangeFeedback(status: status))
+            .animation(isSearchCount ? Motion.snappy : Motion.fade, value: record.summaryLine)
             .animation(Motion.snappy.motionSafe, value: record.isActive)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityLabel("工作过程：\(record.summaryLine)")
@@ -111,6 +128,19 @@ struct AgentWorkingSummaryRow: View {
         }
         .accessibilityIdentifier("tool-activity")
     }
+
+    @ViewBuilder
+    private func summaryGlyph(status: ToolActivity.Status, step: AgentTimelineStep?) -> some View {
+        switch status {
+        case .failed, .needsSignIn:
+            AgentTimelineEventGlyph(kind: .warning).foregroundStyle(Ink.seal)
+        case .declined:
+            AgentTimelineEventGlyph(kind: step?.icon ?? .task).foregroundStyle(Ink.ink3)
+        case .running, .done:
+            let live = record.phase == .running && !awaitingApproval && status == .running
+            ThinkingMark(live: live, size: 13, tint: record.isActive ? Ink.seal : Ink.ink3.opacity(0.8), phaseID: record.messageID)
+        }
+    }
 }
 
 /// 1:1 Claude V3 native bottom Sheet rendering the pure single-axis vertical working timeline.
@@ -123,27 +153,31 @@ struct AgentWorkingTimelineSheet: View {
 
     let target: AgentTimelineTarget
     @State private var expandedIDs: Set<String> = []
-    @State private var livePulse = false
 
     private static var sheetSurface: Color { Ink.sheet }
     private static let axisLineColor = Color.adaptive(light: 0xDDDDDB, dark: 0x3C3C3A)
     private static let dotColor = Color.adaptive(light: 0x8C8C89, dark: 0x8E8E8B)
 
+    private var owningThread: ChatThread? {
+        if let tid = target.threadID {
+            return store.threads.first(where: { $0.id == tid })
+        }
+        return store.threads.first(where: { $0.messages.contains(where: { $0.id == target.messageID }) })
+    }
+
+    private var isHiddenThread: Bool {
+        owningThread.map { store.isHidden($0) } ?? true
+    }
+
     private var currentMessage: ChatMessage? {
-        if let tid = target.threadID,
-           let thread = store.threads.first(where: { $0.id == tid }),
-           let msg = thread.messages.first(where: { $0.id == target.messageID }) {
-            return msg
-        }
-        for thread in store.threads {
-            if let msg = thread.messages.first(where: { $0.id == target.messageID }) {
-                return msg
-            }
-        }
-        return nil
+        guard let thread = owningThread, !store.isHidden(thread) else { return nil }
+        return thread.messages.first(where: { $0.id == target.messageID })
     }
 
     private var currentRecord: AgentRunRecord {
+        if isHiddenThread {
+            return AgentRunRecord(messageID: target.messageID, threadID: target.threadID ?? UUID(), phase: .completed)
+        }
         if let msg = currentMessage,
            let resolved = store.agentRunRecord(for: msg, threadID: target.threadID) {
             return resolved
@@ -153,7 +187,12 @@ struct AgentWorkingTimelineSheet: View {
     }
 
     private var isLiveRunForThisMessage: Bool {
-        store.isGenerating(in: target.threadID) && (store.live.messageID == target.messageID || currentMessage?.state == .streaming)
+        !isHiddenThread && store.isGenerating(in: target.threadID) && (store.live.messageID == target.messageID || currentMessage?.state == .streaming)
+    }
+
+    private var isAwaitingApproval: Bool {
+        guard let approval = store.pendingApproval else { return false }
+        return approval.threadID == (target.threadID ?? currentRecord.threadID)
     }
 
     private var renderedSteps: [AgentTimelineStep] {
@@ -175,18 +214,25 @@ struct AgentWorkingTimelineSheet: View {
         let steps = renderedSteps
         VStack(spacing: 0) {
             headerBar(record: record)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
-                        timelineRow(step: step, isLast: index == steps.count - 1)
-                            .modifier(StepChangeFeedback(status: step.status))
-                            .transition(reduceMotion ? .opacity : .offset(y: Motion.Work.rise).combined(with: .opacity))
+            if isHiddenThread {
+                Text("所属项目已上锁，解锁后可查看工作过程。")
+                    .font(TypeScale.caption).foregroundStyle(Ink.ink3)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
+                            timelineRow(step: step, isLast: index == steps.count - 1)
+                                .trackMotionVisibility(initiallyVisible: index < 10)
+                                .modifier(StepChangeFeedback(status: step.status))
+                                .transition(reduceMotion ? .opacity : .offset(y: Motion.Work.rise).combined(with: .opacity))
+                        }
                     }
+                    .animation(reduceMotion ? Motion.fade : Motion.snappy, value: steps.map(\.id))
+                    .padding(.horizontal, 22)
+                    .padding(.top, 6)
+                    .padding(.bottom, 32)
                 }
-                .animation(reduceMotion ? Motion.fade : Motion.snappy, value: steps.map(\.id))
-                .padding(.horizontal, 22)
-                .padding(.top, 6)
-                .padding(.bottom, 32)
             }
         }
         .background(Self.sheetSurface.ignoresSafeArea())
@@ -250,7 +296,7 @@ struct AgentWorkingTimelineSheet: View {
         HStack(alignment: .top, spacing: 14) {
             // Strict single X-axis column (width: 20pt, centered on x = 10pt)
             VStack(spacing: 0) {
-                if step.kind == .event {
+                if step.kind == .event && step.icon != .steer {
                     StepOutcomeGlyph(status: step.status) {
                         axisMarker(for: step, isActivelyRunning: isActivelyRunning)
                     }.frame(width: 16, height: 20)
@@ -266,6 +312,7 @@ struct AgentWorkingTimelineSheet: View {
             .frame(width: 20)
 
             // Right content column: plain natural prose first, optional plain technical details on tap
+            let isSearchCount = !reduceMotion && step.icon == .search
             VStack(alignment: .leading, spacing: 6) {
                 if hasTech {
                     Button {
@@ -279,6 +326,8 @@ struct AgentWorkingTimelineSheet: View {
                     } label: {
                         HStack(alignment: .top, spacing: 10) {
                             Text(step.text)
+                                .contentTransition(isSearchCount ? .numericText() : .opacity)
+                                .animation(isSearchCount ? Motion.snappy : Motion.fade, value: step.text)
                                 .font(.system(size: 16.5, weight: isActivelyRunning ? .medium : .regular))
                                 .foregroundStyle(primaryTextColor(for: step))
                                 .lineSpacing(4)
@@ -295,8 +344,8 @@ struct AgentWorkingTimelineSheet: View {
                     .buttonStyle(.pressFeedback)
                 } else {
                     Text(step.text)
-                        .contentTransition(!reduceMotion && step.icon == .search ? .numericText() : .opacity)
-                        .animation(Motion.fade, value: step.text)
+                        .contentTransition(isSearchCount ? .numericText() : .opacity)
+                        .animation(isSearchCount ? Motion.snappy : Motion.fade, value: step.text)
                         .font(.system(size: 16.5, weight: isActivelyRunning ? .medium : .regular))
                         .foregroundStyle(primaryTextColor(for: step))
                         .lineSpacing(4)
@@ -305,6 +354,7 @@ struct AgentWorkingTimelineSheet: View {
 
                 if let job = store.fileWork.jobs[step.id], job.message == target.messageID {
                     WorkProgressLine(fraction: job.fraction)
+                        .transition(.opacity)
                 }
                 if isExpanded, let tech = step.tech, !tech.isEmpty {
                     Text(tech)
@@ -335,7 +385,7 @@ struct AgentWorkingTimelineSheet: View {
                 .frame(width: 6.5, height: 6.5)
                 .padding(.top, Space.s)
         } else if step.kind == .live || isActivelyRunning {
-            ThinkingMark(live: !store.isAgentPaused, size: 13)
+            ThinkingMark(live: !store.isAgentPaused && !isAwaitingApproval, size: 13, phaseID: target.messageID)
                 .padding(.top, Space.xs)
         } else {
             AgentTimelineEventGlyph(kind: step.icon ?? .task)

@@ -327,7 +327,7 @@ struct FontSettingsRows: View {
         Picker("字体", selection: Binding(get: { current }, set: { value in
             if value == .custom && FontLibrary.regularName == nil { importFont(bold: false); return }
             choice = value.rawValue
-        })) {
+        }).selectionFeedback()) {
             ForEach(FontChoice.allCases) { Text($0.title).tag($0) }
         }
         .accessibilityIdentifier("font-choice")

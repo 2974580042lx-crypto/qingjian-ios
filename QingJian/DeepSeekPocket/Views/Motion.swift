@@ -34,7 +34,7 @@ enum Motion {
         static let previewScale: CGFloat = 1.02, retryBlur: CGFloat = 4, retryLift: CGFloat = 8
         static let previewWidth: CGFloat = 280, actionLift: CGFloat = 4, tableEdge: CGFloat = 12
         static let retry = Animation.spring(response: 0.35, dampingFraction: 0.92)
-        static let highlight = 0.08
+        static let highlight = 0.08, tableEdgeOpacity = 0.08
         static let highlightHold: Duration = .milliseconds(800)
         static let highlightOut = Animation.spring(response: 0.40, dampingFraction: 1)
         static let copiedHold: Duration = .milliseconds(1500)
@@ -42,6 +42,19 @@ enum Motion {
     enum Composer {
         static let sendSettlement: TimeInterval = 1.5
         static let attachmentScale: CGFloat = 0.70, noticeUp: CGFloat = 8, noticeDown: CGFloat = 6
+    }
+    enum Navigation {
+        static let deletion: CGFloat = 12, unreadLift: CGFloat = 3, dot: CGFloat = 5
+        static let unfocusedContent = 0.40
+    }
+    enum Project {
+        static let entryOffset: CGFloat = 6, highlight = 0.06
+        static let markHold: Duration = .milliseconds(650)
+        static let formInterval = 0.08
+    }
+    enum Appearance {
+        static let duration = 0.30
+        static let calendar = Animation.spring(response: 0.40, dampingFraction: 0.90)
     }
     enum Timestamp {
         static let start: CGFloat = 4, reveal: CGFloat = 34, limit: CGFloat = 68
@@ -60,6 +73,8 @@ enum Motion {
         static let handoff = Animation.spring(response: 0.55, dampingFraction: 0.84)
         static let window: Duration = .milliseconds(680)
         static let turn = 360.0 / 5.6
+        static let livenessRamp: Double = 0.24
+        static let phaseCacheLimit = 32
     }
     enum ThreadSwap {
         static let distance: CGFloat = 8
@@ -68,6 +83,8 @@ enum Motion {
     }
     enum Work {
         static let settle = 0.36, shimmerPeriod = 1.7
+        static let timerInterval: TimeInterval = 1
+        static let lowPowerTimerInterval: TimeInterval = 2
         static let check = Animation.spring(response: 0.28, dampingFraction: 0.90)
         static let failure = Animation.spring(response: 0.30, dampingFraction: 1)
         static let shake: CGFloat = 4, rise: CGFloat = 6, line: CGFloat = 2
@@ -78,6 +95,7 @@ enum Motion {
     // MARK: The sidebar drawer (UIKit)
 
     enum Drawer {
+        static let directionTravel: CGFloat = 4, axisRatio: CGFloat = 1.4
         /// How much the chat page shrinks when the drawer is fully open.
         static let pageShrink: CGFloat = 0.055
         /// How small the drawer starts before it slides into place.
@@ -105,16 +123,15 @@ enum Motion {
 }
 
 extension Animation {
-    /// This animation, or none at all with 减弱动态效果 on.
-    @MainActor var motionSafe: Animation? { Motion.reduced ? nil : self }
+    /// This animation, or a plain fade with 减弱动态效果 on.
+    @MainActor var motionSafe: Animation? { Motion.reduced ? Motion.fade : self }
 }
 
-/// `withAnimation`, but immediate with 减弱动态效果 on.
+/// `withAnimation`, degrading to a plain fade with 减弱动态效果 on.
 @MainActor
 @discardableResult
 func withMotion<Result>(_ animation: Animation = Motion.snappy, _ body: () throws -> Result) rethrows -> Result {
-    if Motion.reduced { return try body() }
-    return try withAnimation(animation, body)
+    try withAnimation(Motion.reduced ? Motion.fade : animation, body)
 }
 
 // MARK: - Transitions
@@ -182,6 +199,7 @@ extension AnyTransition {
 /// For small groups that should land one after another.
 struct ArriveModifier: ViewModifier {
     var delay: Double = 0
+    var animation: Animation = Motion.snappy
     var distance: CGFloat = 8
     var active = true
     // Once started, `shown` decides; before that, anything inactive is simply visible.
@@ -203,19 +221,19 @@ struct ArriveModifier: ViewModifier {
         still.disablesAnimations = true
         withTransaction(still) { started = true; shown = false }
         // Read now, while the view is being updated; the closure below runs after.
-        let animation = reduceMotion ? Motion.fade : Motion.snappy.delay(delay)
+        let revealAnimation = reduceMotion ? Motion.fade : animation.delay(delay)
         let reveal = $shown
         // Next turn of the run loop, so the hidden state is drawn before it animates away.
         DispatchQueue.main.async {
-            withAnimation(animation) { reveal.wrappedValue = true }
+            withAnimation(revealAnimation) { reveal.wrappedValue = true }
         }
     }
 }
 
 extension View {
     /// Rises into place `delay` seconds after it appears; does nothing when `active` is false.
-    func arrive(delay: Double = 0, distance: CGFloat = 8, active: Bool = true) -> some View {
-        modifier(ArriveModifier(delay: delay, distance: distance, active: active))
+    func arrive(delay: Double = 0, distance: CGFloat = 8, active: Bool = true, animation: Animation = Motion.snappy) -> some View {
+        modifier(ArriveModifier(delay: delay, animation: animation, distance: distance, active: active))
     }
 }
 
@@ -231,31 +249,51 @@ struct ShimmerModifier: ViewModifier {
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.motionLowPower) private var lowPower
+    @Environment(\.motionVisible) private var motionVisible
 
-    @ViewBuilder func body(content: Content) -> some View {
-        if active && !reduceMotion && !lowPower && scenePhase == .active {
-            TimelineView(.animation) { timeline in
-                let t = timeline.date.timeIntervalSinceReferenceDate
-                let phase = CGFloat((t.truncatingRemainder(dividingBy: period)) / period)
-                content.mask {
+    @State private var epoch: Date?
+    @State private var ending: Date?
+    private var permitted: Bool { !reduceMotion && !lowPower && scenePhase == .active && motionVisible }
+
+    func body(content: Content) -> some View {
+        content.mask {
+            if permitted, let epoch {
+                TimelineView(.animation(minimumInterval: 1.0 / 30)) { frame in
+                    let now = frame.date
+                    let elapsed = max(0, now.timeIntervalSince(epoch))
+                    let coast = ending.map { min(Motion.Work.settle, max(0, now.timeIntervalSince($0))) } ?? 0
+                    let strength = ending == nil ? 1 : 1 - coast / Motion.Work.settle
+                    let rawTravel = ending.map { $0.timeIntervalSince(epoch) + coast - coast * coast / (2 * Motion.Work.settle) } ?? elapsed
+                    let travel = max(0, rawTravel)
+                    let phase = CGFloat((travel / period).truncatingRemainder(dividingBy: 1))
                     GeometryReader { proxy in
-                        let width = proxy.size.width
-                        let band = max(60, width * 0.45)
-                        // Clear at both ends, so the band melts into the dimmer base below it.
-                        LinearGradient(stops: [
-                            .init(color: .clear, location: 0),
-                            .init(color: .black, location: 0.5),
-                            .init(color: .clear, location: 1)
-                        ], startPoint: .leading, endPoint: .trailing)
-                        .frame(width: band)
-                        .offset(x: -band + (width + band * 2) * phase)
-                        .frame(width: width, height: proxy.size.height, alignment: .leading)
-                        .background(Color.black.opacity(0.79))
+                        let w = proxy.size.width, band = max(32, w * 0.45)
+                        ZStack(alignment: .leading) {
+                            Color.black.opacity(1 - 0.21 * strength)
+                            LinearGradient(colors: [.clear, .black, .clear], startPoint: .leading, endPoint: .trailing)
+                                .frame(width: band).offset(x: -band + (w + band) * phase)
+                        }
                     }
                 }
+            } else { Rectangle() }
+        }
+        .task(id: active && permitted) {
+            if active && permitted {
+                let now = Date()
+                if let previous = epoch, let ending {
+                    let coast = min(Motion.Work.settle, max(0, now.timeIntervalSince(ending)))
+                    epoch = now.addingTimeInterval(-max(0, ending.timeIntervalSince(previous) + coast - coast * coast / (2 * Motion.Work.settle)))
+                } else { epoch = now }
+                ending = nil
+            } else {
+                if permitted && epoch != nil {
+                    ending = Date()
+                    try? await Task.sleep(for: .seconds(Motion.Work.settle))
+                    guard !Task.isCancelled else { return }
+                }
+                epoch = nil
+                ending = nil
             }
-        } else {
-            content
         }
     }
 }
@@ -267,17 +305,70 @@ extension View {
 
 extension EnvironmentValues {
     @Entry var motionLowPower = false
+    @Entry var motionVisible = true
+    @Entry var fileWorkDisplay: FileWorkDisplay? = nil
+}
+
+private struct ScrollVisibilityTracker: ViewModifier {
+    @State private var visible: Bool
+    init(initiallyVisible: Bool) { _visible = State(initialValue: initiallyVisible) }
+    func body(content: Content) -> some View {
+        content
+            .environment(\.motionVisible, visible)
+            .onScrollVisibilityChange(threshold: 0.001) { visible = $0 }
+    }
 }
 
 extension View {
+    /// Stops continuous clocks (flower, shimmer, live ink) whenever a scrollable row is offscreen.
+    func trackMotionVisibility(initiallyVisible: Bool = true) -> some View {
+        modifier(ScrollVisibilityTracker(initiallyVisible: initiallyVisible))
+    }
+
     @ViewBuilder func zoomSource<ID: Hashable>(_ id: ID, in space: Namespace.ID?) -> some View {
         if let space { matchedTransitionSource(id: id, in: space) } else { self }
     }
 
     @MainActor @ViewBuilder func zoomDestination<ID: Hashable>(_ id: ID, in space: Namespace.ID?) -> some View {
-        if let space, !Motion.reduced {
+        if let space {
             navigationTransition(.zoom(sourceID: id, in: space))
         } else { self }
+    }
+}
+
+/// Keeps the five-petal flower's angle and breath wave continuous across phase transitions
+/// of the same reply (connecting → thinking → agent steps → answering).
+@MainActor
+final class FlowerPhaseClock {
+    struct Entry {
+        var startedAt: Date
+        var baseAngle: Double
+        var breathOffset: Double
+    }
+    static let shared = FlowerPhaseClock()
+    private var entries: [UUID: Entry] = [:]
+    private var order: [UUID] = []
+
+    func entry(for id: UUID, at now: Date) -> Entry {
+        if let existing = entries[id] { return existing }
+        let created = Entry(startedAt: now, baseAngle: 0, breathOffset: 0)
+        entries[id] = created
+        order.append(id)
+        while order.count > Motion.Flower.phaseCacheLimit {
+            let oldest = order.removeFirst()
+            entries.removeValue(forKey: oldest)
+        }
+        return created
+    }
+
+    func rebase(_ id: UUID, angle: Double, breathOffset: Double, at now: Date) {
+        if let existing = entries[id], now.timeIntervalSince(existing.startedAt) < 0.05 { return }
+        if entries[id] == nil { order.append(id) }
+        entries[id] = Entry(startedAt: now, baseAngle: angle, breathOffset: breathOffset)
+        while order.count > Motion.Flower.phaseCacheLimit {
+            let oldest = order.removeFirst()
+            entries.removeValue(forKey: oldest)
+        }
     }
 }
 
@@ -309,34 +400,74 @@ struct FlowerLanding: ViewModifier {
 private struct FlowerTravel: AnimatableModifier {
     var fraction: CGFloat
     let origin: CGPoint
-    let destination: CGRect
-    var animatableData: CGFloat {
-        get { fraction }
-        set { fraction = newValue }
+    var targetX: CGFloat
+    var targetY: CGFloat
+    var targetWidth: CGFloat
+    var animatableData: AnimatablePair<CGFloat, AnimatablePair<CGFloat, AnimatablePair<CGFloat, CGFloat>>> {
+        get { AnimatablePair(fraction, AnimatablePair(targetX, AnimatablePair(targetY, targetWidth))) }
+        set {
+            fraction = newValue.first
+            targetX = newValue.second.first
+            targetY = newValue.second.second.first
+            targetWidth = newValue.second.second.second
+        }
     }
     func body(content: Content) -> some View {
         let p = min(1, max(0, fraction))
-        let scale = 1 + (destination.width / Motion.Flower.welcome - 1) * p
+        let scale = 1 + (targetWidth / Motion.Flower.welcome - 1) * p
         return content.scaleEffect(scale)
-            .position(x: origin.x + (destination.midX - origin.x) * p,
-                      y: origin.y + (destination.midY - origin.y) * p - Motion.Flower.arc * 4 * p * (1 - p))
+            .position(x: origin.x + (targetX - origin.x) * p,
+                      y: origin.y + (targetY - origin.y) * p - Motion.Flower.arc * 4 * p * (1 - p))
     }
 }
 
 struct TravelingFlower: View {
     let origin: CGPoint
-    let destination: CGRect
+    let destination: CGRect?
     let landed: () -> Void
     @State private var progress: CGFloat = 0
+    @State private var target: CGRect?
+    @State private var started = false
+    @State private var fadingOut = false
+    @State private var finished = false
     var body: some View {
-        ThinkingMark(live: false, size: Motion.Flower.welcome)
-            .modifier(FlowerTravel(fraction: progress, origin: origin, destination: destination))
+        // Keep the same mark mounted from the first layout, including the frame
+        // before the destination preference arrives. Its travel starts at zero.
+        let endpoint = target ?? destination
+        return ThinkingMark(live: false, size: Motion.Flower.welcome)
+            .opacity(fadingOut ? 0 : 1)
+            .modifier(FlowerTravel(fraction: progress, origin: origin,
+                                   targetX: endpoint?.midX ?? origin.x,
+                                   targetY: endpoint?.midY ?? origin.y,
+                                   targetWidth: endpoint?.width ?? Motion.Flower.welcome))
             .allowsHitTesting(false).accessibilityHidden(true)
-            .onAppear {
+            .onAppear { sync(destination) }
+            .onChange(of: destination) { _, next in sync(next) }
+    }
+
+    private func sync(_ next: CGRect?) {
+        guard !finished else { return }
+        if let next {
+            if !started {
+                started = true
+                target = next
                 withAnimation(Motion.Flower.handoff, completionCriteria: .logicallyComplete) {
                     progress = 1
-                } completion: { landed() }
+                } completion: { finish() }
+            } else if !fadingOut {
+                withAnimation(Motion.follow) { target = next }
             }
+        } else if started && !fadingOut {
+            withAnimation(Motion.quickFade, completionCriteria: .logicallyComplete) {
+                fadingOut = true
+            } completion: { finish() }
+        }
+    }
+
+    private func finish() {
+        guard !finished else { return }
+        finished = true
+        landed()
     }
 }
 
@@ -416,18 +547,19 @@ extension AnyTransition {
 }
 
 struct MessageHitHighlight: View {
+    let done: () -> Void
     @State private var visible = false
     @State private var onScreen = false
     var body: some View {
         RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
             .fill(Ink.seal.opacity(visible ? Motion.Message.highlight : 0))
-            .onScrollVisibilityChange(threshold: 0.01) { onScreen = $0 }
+            .onScrollVisibilityChange(threshold: 0.01) { if $0 { onScreen = true } }
             .task(id: onScreen) {
                 guard onScreen else { return }
                 withAnimation(Motion.fade) { visible = true }
                 try? await Task.sleep(for: Motion.Message.highlightHold)
                 guard !Task.isCancelled else { return }
-                withAnimation(Motion.Message.highlightOut) { visible = false }
+                withAnimation(Motion.Message.highlightOut, completionCriteria: .logicallyComplete) { visible = false } completion: { done() }
             }
             .allowsHitTesting(false).accessibilityHidden(true)
     }

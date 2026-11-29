@@ -204,21 +204,30 @@ enum FileTools {
     }
 }
 
-/// Carries out a file action. `report` shows how far a long one has got.
 struct FileJobUpdate: Sendable {
     let text: String
     var fraction: Double? = nil
+    var clearsFraction: Bool = false
+    var sequence: Int64? = nil
 }
 
 struct FileToolRunner: Sendable {
     let root: URL
-    let report: @Sendable (String) async -> Void
-    var progress: (@Sendable (String, Double) async -> Void)? = nil
+    let update: @Sendable (FileJobUpdate) async -> Void
+
+    init(root: URL, update: @escaping @Sendable (FileJobUpdate) async -> Void) {
+        self.root = root
+        self.update = update
+    }
+
+    init(root: URL, report: @escaping @Sendable (String) async -> Void) {
+        self.init(root: root, update: { await report($0.text) })
+    }
 
     func run(_ action: FileAction) async throws -> FileToolResult {
         switch action {
         case .download(let url, let name, let referer): return try await download(url, name: name, referer: referer)
-        case .comic(let order): return try await ComicEpubJob(order: order, root: root, report: report, progress: progress).run()
+        case .comic(let order): return try await ComicEpubJob(order: order, root: root, update: update).run()
         case .list(let folder): return try list(folder)
         case .rename(let path, let newName): return try rename(path, to: newName)
         case .delete(let paths): return try delete(paths)
@@ -237,18 +246,15 @@ struct FileToolRunner: Sendable {
         if let referer { request.setValue(referer.absoluteString, forHTTPHeaderField: "Referer") }
         let shown = name ?? (url.lastPathComponent.isEmpty || url.lastPathComponent == "/" ? (url.host ?? "文件") : url.lastPathComponent)
         let throttle = ReportThrottle()
-        let report = self.report, measured = self.progress
+        let update = self.update
         let downloader = FileDownloader(progress: { written, expected in
             guard throttle.ready() else { return }
             let amount = expected.map { "\(SermoFiles.sizeText(written)) / \(SermoFiles.sizeText($0))" } ?? SermoFiles.sizeText(written)
             let title = "下载中：\(shown) · \(amount)"
-            Task {
-                if let expected, expected > 0, let measured {
-                    await measured(title, Double(written) / Double(expected))
-                } else { await report(title) }
-            }
+            let fraction = expected.flatMap { $0 > 0 ? Double(written) / Double($0) : nil }
+            Task { await update(FileJobUpdate(text: title, fraction: fraction, sequence: written)) }
         })
-        await report("正在连接：\(url.host ?? url.absoluteString)")
+        await update(FileJobUpdate(text: "正在连接：\(url.host ?? url.absoluteString)"))
         let got = try await downloader.download(request)
         defer { try? FileManager.default.removeItem(at: got.file) }
 
@@ -395,7 +401,10 @@ struct FileToolRunner: Sendable {
                 var entry = file.entry
                 if !seen.insert(entry).inserted { entry = "\(index + 1)-\(entry)" }
                 try writer.add(path: entry, file: file.url)
-                if index % 20 == 0 { await report("打包中：\(index + 1)/\(files.count)") }
+                if index % 20 == 0 || index == files.count - 1 {
+                    await update(FileJobUpdate(text: "打包中：\(index + 1)/\(files.count)",
+                                             fraction: Double(index + 1) / Double(files.count)))
+                }
             }
             try writer.finish()
         } catch {
@@ -410,7 +419,7 @@ struct FileToolRunner: Sendable {
         let pictures = try expand(paths).map { $0.url }.filter { PictureKind.of($0) != nil
             || SermoFiles.imageExtensions.contains($0.pathExtension.lowercased()) }
         guard !pictures.isEmpty else { throw FileToolError.noPictures }
-        await report("正在把 \(pictures.count) 张图拼成 PDF")
+        await update(FileJobUpdate(text: "正在把 \(pictures.count) 张图拼成 PDF"))
         let target = newFile(name, extension: "pdf")
         let pages = try ImagePDFWriter.write(pictures: pictures, to: target)
         return made(target, what: "PDF（\(pages) 页）")
@@ -447,7 +456,10 @@ struct FileToolRunner: Sendable {
                     if folderTitle != runTitle { try flushPictures(); runTitle = folderTitle }
                     pictureRun.append(file.url)
                 }
-                if index % 20 == 0 { await report("做 EPUB 中：\(index + 1)/\(files.count)") }
+                if index % 20 == 0 || index == files.count - 1 {
+                    await update(FileJobUpdate(text: "做 EPUB 中：\(index + 1)/\(files.count)",
+                                             fraction: Double(index + 1) / Double(files.count)))
+                }
             }
             try flushPictures()
             guard writer.chapterCount > 0 else { throw FileToolError.noText }

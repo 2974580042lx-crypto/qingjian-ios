@@ -6,14 +6,18 @@ import UIKit
 struct VoiceDictationSheet: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
 
     @StateObject private var controller = VoiceDictationController()
     @State private var mode: VoiceInputMode
     @State private var hasAutoStarted = false
     @FocusState private var editingTranscript: Bool
-    private var showsLiveInk: Bool {
-        controller.isListening && !editingTranscript && !controller.transcript.isEmpty &&
+    private var liveInkActive: Bool {
+        controller.isListening && scenePhase == .active && !editingTranscript &&
             controller.transcript.count <= 80 && !controller.transcript.contains("\n")
+    }
+    private var showsLiveInk: Bool {
+        liveInkActive && !controller.transcript.isEmpty
     }
 
     let activeProject: ChatProject?
@@ -38,7 +42,7 @@ struct VoiceDictationSheet: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 14) {
-                Picker("模式", selection: $mode) {
+                Picker("模式", selection: $mode.selectionFeedback()) {
                     ForEach(VoiceInputMode.allCases) { option in
                         Text(option.title).tag(option)
                     }
@@ -72,10 +76,13 @@ struct VoiceDictationSheet: View {
                         .foregroundStyle(showsLiveInk ? Color.clear : Ink.ink)
                         .scrollContentBackground(.hidden)
                         .padding(10)
-                    if showsLiveInk {
+                    if liveInkActive {
                         DictatedSuffix(text: controller.transcript)
                             .font(TypeScale.body).foregroundStyle(Ink.ink)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                            .multilineTextAlignment(.leading)
                             .padding(.horizontal, 15).padding(.vertical, 18)
+                            .opacity(controller.transcript.isEmpty ? 0 : 1)
                             .allowsHitTesting(false).accessibilityHidden(true)
                     }
                     if controller.transcript.isEmpty {
@@ -132,13 +139,18 @@ struct VoiceDictationSheet: View {
                         Circle()
                             .fill(controller.isListening ? Ink.seal : Ink.solid)
                             .frame(width: 62, height: 62)
-                        if controller.isListening {
+                        if controller.isListening && scenePhase == .active {
                             VoiceWaveform(meter: controller.meter).foregroundStyle(Ink.onSeal)
+                                .transition(.opacity)
+                        } else if controller.isListening {
+                            Image(systemName: "stop.fill").foregroundStyle(Ink.onSeal)
                         } else {
                             Image(systemName: "mic.fill").font(.system(size: 24, weight: .regular))
                                 .foregroundStyle(Ink.onSolid)
+                                .transition(.opacity)
                         }
                     }
+                    .animation(Motion.fade, value: controller.isListening)
                     .frame(width: 92, height: 84)
                     .contentShape(Circle())
                 }
@@ -268,18 +280,19 @@ private struct DictatedSuffix: View {
     let text: String
     @State private var prefixCount = 0
     @State private var progress = 1.0
+    @Environment(\.accessibilityReduceMotion) private var reduced
     var body: some View {
         Text(verbatim: text)
-            .textRenderer(DictationRenderer(prefixCount: prefixCount, progress: progress))
+            .textRenderer(DictationRenderer(prefixCount: prefixCount, progress: progress, stagger: reduced ? 0 : Motion.stagger))
             .onChange(of: text, initial: true) { old, new in
-                prefixCount = old == new ? 0 : new.commonPrefix(with: old).count
+                prefixCount = old == new ? new.count : new.commonPrefix(with: old).count
                 var immediate = Transaction()
                 immediate.disablesAnimations = true
-                withTransaction(immediate) { progress = 0 }
+                withTransaction(immediate) { progress = prefixCount >= new.count ? 1 : 0 }
             }
             .task(id: text) {
                 await Task.yield()
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, progress < 1 else { return }
                 withAnimation(Motion.quickFade) { progress = 1 }
             }
     }
@@ -288,6 +301,7 @@ private struct DictatedSuffix: View {
 private struct DictationRenderer: TextRenderer {
     let prefixCount: Int
     var progress: Double
+    let stagger: Double
     var animatableData: Double {
         get { progress }
         set { progress = newValue }
@@ -299,7 +313,7 @@ private struct DictationRenderer: TextRenderer {
                 for glyph in run {
                     var ink = context
                     if index >= prefixCount {
-                        let lag = min(0.35, Double(index - prefixCount) * Motion.stagger)
+                        let lag = min(0.35, Double(index - prefixCount) * stagger)
                         ink.opacity = min(1, max(0, (progress - lag) / (1 - lag)))
                     }
                     ink.draw(glyph)

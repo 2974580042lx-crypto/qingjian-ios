@@ -123,7 +123,7 @@ struct ToolActivityList: View {
 
     @ViewBuilder private func icon(for status: ToolActivity.Status) -> some View {
         switch status {
-        case .running: ProgressView().controlSize(.mini).tint(Ink.seal)
+        case .running: LoadingPlaceholder().frame(width: SymbolSize.accessory, height: Space.xs)
         case .done: Image(systemName: "checkmark.circle").font(.system(size: SymbolSize.accessory, weight: .regular)).foregroundStyle(Ink.ink3)
         case .failed: Image(systemName: "exclamationmark.triangle.fill").font(.system(size: SymbolSize.accessory, weight: .regular)).foregroundStyle(Ink.seal)
         case .declined: Image(systemName: "hand.raised").font(.system(size: SymbolSize.accessory, weight: .regular)).foregroundStyle(Ink.ink3)

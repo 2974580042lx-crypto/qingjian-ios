@@ -13,6 +13,9 @@ struct HistorySidebar: View {
     let openSettings: () -> Void
     let openProjects: () -> Void
     let openAllChats: () -> Void
+    @Namespace private var selectionSpace
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var clearedSearch = false
     @State private var searching = false
     @State private var search = ""
     @FocusState private var searchFocused: Bool
@@ -41,7 +44,7 @@ struct HistorySidebar: View {
                     .foregroundStyle(Ink.ink)
                     .accessibilityAddTraits(.isHeader).accessibilityIdentifier("history-title")
                     .opacity(appeared ? 1 : 0)
-                    .offset(x: appeared ? 0 : -8)
+                    .offset(x: appeared || reduced ? 0 : -8)
                 Spacer()
                 Button {
                     withMotion(Motion.snappy) { searching.toggle() }
@@ -50,12 +53,12 @@ struct HistorySidebar: View {
                     Image(systemName: searching ? "xmark" : "magnifyingglass")
                         .font(.system(size: SymbolSize.inline, weight: .regular))
                         .foregroundStyle(Ink.ink2)
-                        .contentTransition(.symbolEffect(.replace))
+                        .contentTransition(reduced ? .opacity : .symbolEffect(.replace))
                         .frame(width: 40, height: 40)
                         .modifier(SidebarGlassCircle(enabled: true))
                         .contentShape(Circle())
                 }
-                .buttonStyle(.pressFeedback)
+                .buttonStyle(.glassPress)
                 .accessibilityLabel(searching ? "关闭搜索" : "搜索对话")
                 .accessibilityIdentifier(searching ? "关闭搜索" : "搜索对话")
             }
@@ -69,13 +72,17 @@ struct HistorySidebar: View {
                     .overlay(InkRounded(radius: Radius.field).stroke(Ink.line, lineWidth: SurfaceStyle.rule))
                     .padding(.horizontal, 10)
                     .padding(.bottom, 10)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .transition(reduced ? .opacity : .move(edge: .top).combined(with: .opacity))
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     if searching && !search.isEmpty {
-                        groupLabel(results.isEmpty ? "没有找到相关对话" : "搜索结果")
-                        ForEach(results) { row($0).transition(.opacity) }
+                        if results.isEmpty { QuietEmptyState(text: "没有找到相关对话") }
+                        else { groupLabel("搜索结果") }
+                        ForEach(Array(results.enumerated()), id: \.element.id) { index, item in
+                            row(item).arrive(delay: Double(index) * Motion.stagger, distance: Motion.Message.actionLift,
+                                             active: index < Motion.staggerLimit)
+                        }
                     } else {
                         navRow("项目", symbol: "folder", identifier: "sidebar-projects") { openProjects() }
                             .modifier(SidebarCascade(index: 0, shown: appeared))
@@ -87,15 +94,15 @@ struct HistorySidebar: View {
                             .modifier(SidebarCascade(index: 2, shown: appeared))
                         let recent = store.recentThreads
                         if recent.isEmpty {
-                            Text("还没有对话").font(TypeScale.note).foregroundStyle(Ink.ink3)
+                            QuietEmptyState(text: "还没有对话")
                                 .padding(.vertical, 10).padding(.horizontal, 10)
                         }
                         ForEach(Array(recent.prefix(Self.recentLimit).enumerated()), id: \.element.id) { index, thread in
                             row(thread)
                                 .modifier(SidebarCascade(index: 3 + index, shown: appeared))
                                 // Pinned, moved or deleted: the rest of the list slides to its new place.
-                                .transition(.asymmetric(insertion: .opacity.combined(with: .move(edge: .top)),
-                                                        removal: .opacity.combined(with: .scale(scale: 0.96))))
+                                .transition(.asymmetric(insertion: reduced ? .opacity : .opacity.combined(with: .move(edge: .top)),
+                                                        removal: reduced ? .opacity : .offset(x: -Motion.Navigation.deletion).combined(with: .opacity)))
                         }
                         Button { openAllChats() } label: {
                             HStack(spacing: 5) {
@@ -109,6 +116,10 @@ struct HistorySidebar: View {
                     }
                 }
             }
+            .opacity(searchFocused && search.isEmpty && !clearedSearch ? Motion.Navigation.unfocusedContent : 1)
+            .animation(Motion.fade, value: searchFocused && search.isEmpty && !clearedSearch)
+            .onChange(of: searchFocused) { _, focused in if focused { clearedSearch = false } }
+            .onChange(of: search) { old, new in clearedSearch = !old.isEmpty && new.isEmpty }
             .scrollDismissesKeyboard(.interactively)
             .contentMargins(.bottom, 108, for: .scrollContent)
             .contentMargins(.bottom, 108, for: .scrollIndicators)
@@ -144,7 +155,7 @@ struct HistorySidebar: View {
                             Text("余额 \(balance)")
                                 .font(.system(size: 11.5, weight: .medium))
                                 .monospacedDigit()
-                                .contentTransition(.numericText())
+                                .contentTransition(reduced ? .opacity : .numericText())
                                 .animation(Motion.snappy.motionSafe, value: balance)
                                 .foregroundStyle(Ink.ink2)
                                 .lineLimit(1)
@@ -241,10 +252,10 @@ struct HistorySidebar: View {
         if open {
             let members = store.threads(in: project.id)
             if members.isEmpty {
-                Text("还没有对话").font(TypeScale.note).foregroundStyle(Ink.ink3)
+                QuietEmptyState(text: "还没有对话")
                     .padding(.leading, 47).padding(.vertical, Space.s)
             }
-            ForEach(members) { row($0, showProject: false).padding(.leading, 18).transition(.opacity.combined(with: .move(edge: .top))) }
+            ForEach(members) { row($0, showProject: false).padding(.leading, 18).transition(reduced ? .opacity : .opacity.combined(with: .move(edge: .top))) }
             Button { store.createThread(in: project.id); finish() } label: {
                 Label("在此项目新建会话", systemImage: "plus").font(TypeScale.note).foregroundStyle(Ink.ink3)
                     .padding(.leading, 47).padding(.vertical, 10)
@@ -256,12 +267,15 @@ struct HistorySidebar: View {
 
     private func row(_ thread: ChatThread, showProject: Bool = true) -> some View {
         let active = thread.id == store.activeThreadID
-        return Button { store.select(thread.id); finish() } label: {
+        let alsoInProject = showProject && !(searching && !search.isEmpty) && (thread.projectID.map {
+            expanded.contains($0) && store.project($0)?.isPinned == true && !store.isLocked($0)
+        } ?? false)
+        return Button { withAnimation(reduced ? Motion.fade : Motion.pressUp) { store.select(thread.id) }; finish() } label: {
             HStack(spacing: 13) {
                 Image(systemName: thread.isPinned == true ? "pin" : "message")
                     .font(.system(size: SymbolSize.inline, weight: .regular))
                     .foregroundStyle(Ink.ink)
-                    .contentTransition(.symbolEffect(.replace))
+                    .contentTransition(reduced ? .opacity : .symbolEffect(.replace))
                     .frame(width: 24)
                     .accessibilityHidden(true)
                 Text(thread.title)
@@ -279,10 +293,19 @@ struct HistorySidebar: View {
             .padding(.vertical, 11.5)
             .padding(.horizontal, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(active ? Ink.raised : Color.clear, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+            .background {
+                if active {
+                    if reduced || alsoInProject { RoundedRectangle(cornerRadius: Radius.card).fill(Ink.raised).transition(.opacity) }
+                    else {
+                        RoundedRectangle(cornerRadius: Radius.card).fill(Ink.raised)
+                            .matchedGeometryEffect(id: "current-conversation", in: selectionSpace)
+                    }
+                }
+            }
             .contentShape(RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
         }
         .buttonStyle(SidebarRowStyle())
+        .trackMotionVisibility()
         .accessibilityIdentifier("history-thread-row")
         .accessibilityAddTraits(active ? .isSelected : [])
         .contextMenu {
@@ -329,8 +352,7 @@ private struct SidebarRowStyle: ButtonStyle {
         configuration.label
             .background(configuration.isPressed ? Ink.raised.opacity(0.7) : Color.clear,
                         in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
-            .scaleEffect(configuration.isPressed ? 0.985 : 1)
-            .animation(configuration.isPressed ? Motion.pressDown : Motion.pressUp, value: configuration.isPressed)
+            .modifier(PressAppearance(pressed: configuration.isPressed))
     }
 }
 
@@ -341,6 +363,7 @@ struct ConversationVersionsSheet: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
     let threadID: UUID
+    var onChoose: ((UUID) -> Void)? = nil
     @State private var expanded: Set<UUID> = []
     @State private var selectionError: String?
 
@@ -385,13 +408,8 @@ struct ConversationVersionsSheet: View {
                                 let isCompacted = version.messages.first?.directive?.contains("无损浓缩") == true
                                 HStack(spacing: 0) {
                                     Button {
-                                        guard !isCurrent, !store.isGenerating else { return }
-                                        if store.selectConversationVersion(version.id) {
-                                            selectionError = nil
-                                            dismiss()
-                                        } else {
-                                            selectionError = "暂时无法切换到这个版本，请稍后再试。"
-                                        }
+                                        guard !isCurrent else { return }
+                                        choose(version.id)
                                     } label: {
                                         VStack(spacing: Space.xs) {
                                             ZStack {
@@ -403,7 +421,7 @@ struct ConversationVersionsSheet: View {
                                                     .frame(width: 26, height: 26)
                                                 Text("\(index + 1)")
                                                     .font(.system(size: 12, weight: .bold, design: .monospaced))
-                                                    .foregroundStyle(isCurrent ? Ink.onSolid : Ink.ink)
+                                                    .foregroundStyle(isCurrent ? Ink.onSeal : Ink.ink)
                                             }
                                             Text(isCompacted ? "浓缩版" : "分支 \(index + 1)")
                                                 .font(TypeScale.tiny)
@@ -513,8 +531,14 @@ struct ConversationVersionsSheet: View {
             return
         }
         selectionError = nil
-        if store.selectConversationVersion(id) { dismiss() }
-        else { selectionError = store.errorMessage ?? "这个版本暂时无法打开，请稍后再试。" }
+        if let onChoose {
+            onChoose(id)
+            dismiss()
+        } else if store.selectConversationVersion(id) {
+            dismiss()
+        } else {
+            selectionError = store.errorMessage ?? "这个版本暂时无法打开，请稍后再试。"
+        }
     }
 }
 

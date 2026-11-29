@@ -41,13 +41,17 @@ struct SidebarDrawerContainer<Sidebar: View, Main: View>: UIViewControllerRepres
         )
     }
 
+    static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
+        controller.detachWindowPan()
+    }
+
     @MainActor
     final class Controller: UIViewController, UIGestureRecognizerDelegate {
         let mainHost: UIHostingController<Main>
         private var sidebarHost: UIHostingController<Sidebar>?
         var sidebarBuilder: () -> Sidebar
         var isOpenChanged: (Bool) -> Void
-        var reduceMotion: Bool
+        var reduceMotion: Bool { didSet { if oldValue != reduceMotion && isViewLoaded { applyProgress(currentOpen ? 1 : 0, revealed: currentOpen) } } }
         var composerExcludedHeight: CGFloat
 
         private var currentOpen: Bool
@@ -55,6 +59,29 @@ struct SidebarDrawerContainer<Sidebar: View, Main: View>: UIViewControllerRepres
         private var styleRevision: Int = -1
         private var isDragging = false
         private var dragStartOpen = false
+        private var dragStartFraction: CGFloat = 0
+        private weak var gestureWindow: UIWindow?
+        private let tracesPan = ProcessInfo.processInfo.arguments.contains("--trace-sidebar-pan")
+        private var panTrace: [String] = []
+
+        private func trace(_ message: @autoclosure () -> String) {
+            guard tracesPan else { return }
+            panTrace.append(message())
+            if panTrace.count > 15 { panTrace.removeFirst() }
+            view.window?.accessibilityIdentifier = panTrace.joined(separator: " / ")
+        }
+
+        fileprivate func detachWindowPan() {
+            gestureWindow?.removeGestureRecognizer(pan)
+            gestureWindow = nil
+        }
+        private func attachWindowPan() {
+            guard let window = view.window, gestureWindow !== window else { return }
+            detachWindowPan()
+            gestureWindow = window
+            window.addGestureRecognizer(pan)
+            trace("mounted")
+        }
         private var hasLaidOut = false
         private var lastBoundsSize: CGSize = .zero
         private var lastShadowCornerRadius: CGFloat = -1
@@ -131,7 +158,7 @@ struct SidebarDrawerContainer<Sidebar: View, Main: View>: UIViewControllerRepres
             frontTapOverlay.addGestureRecognizer(tapOverlayGesture)
             frontClipView.addSubview(frontTapOverlay)
 
-            view.addGestureRecognizer(pan)
+            attachWindowPan()
 
             registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (controller: Controller, _) in
                 controller.applyThemeColors()
@@ -150,6 +177,7 @@ struct SidebarDrawerContainer<Sidebar: View, Main: View>: UIViewControllerRepres
 
         override func viewDidLayoutSubviews() {
             super.viewDidLayoutSubviews()
+            attachWindowPan()
             let bounds = view.bounds
             guard bounds.width > 0, bounds.height > 0 else { return }
 
@@ -202,7 +230,7 @@ struct SidebarDrawerContainer<Sidebar: View, Main: View>: UIViewControllerRepres
             }
 
             if !isDragging && targetOpen != currentOpen {
-                setOpen(targetOpen, animated: !reduceMotion && hasLaidOut)
+                setOpen(targetOpen, animated: hasLaidOut)
             }
         }
 
@@ -263,7 +291,22 @@ struct SidebarDrawerContainer<Sidebar: View, Main: View>: UIViewControllerRepres
             let p = min(1, max(0, progress))
             let width = drawerWidth
             // The page shrinks about its centre while it slides, so it reads as stepping back.
-            let depth: CGFloat = reduceMotion ? 1 : 1 - Motion.Drawer.pageShrink * p
+            if reduceMotion {
+                if view.subviews.last !== backContainerView { view.bringSubviewToFront(backContainerView) }
+                frontShadowView.transform = .identity
+                backContainerView.transform = .identity
+                backContainerView.alpha = revealed ? p : 0
+                frontShadowView.layer.shadowOpacity = 0
+                frontClipView.layer.cornerRadius = 0
+                frontClipView.layer.borderWidth = 0
+                let dark = traitCollection.userInterfaceStyle == .dark || overrideUserInterfaceStyle == .dark
+                frontDimView.alpha = revealed ? p * (dark ? Motion.Drawer.dimDark : Motion.Drawer.dimLight) : 0
+                frontTapOverlay.isHidden = !revealed
+                frontClipView.accessibilityElementsHidden = revealed
+                return
+            }
+            if view.subviews.last !== frontShadowView { view.bringSubviewToFront(frontShadowView) }
+            let depth: CGFloat = 1 - Motion.Drawer.pageShrink * p
             frontShadowView.transform = CGAffineTransform(translationX: width * p, y: 0).scaledBy(x: depth, y: depth)
             // The drawer comes in from slightly behind and a touch small, then settles.
             let sidebarScale: CGFloat = reduceMotion ? 1 : 1 - Motion.Drawer.sidebarShrink * (1 - p)
@@ -287,6 +330,7 @@ struct SidebarDrawerContainer<Sidebar: View, Main: View>: UIViewControllerRepres
         }
 
         func setOpen(_ open: Bool, animated: Bool) {
+            trace("set \(open)")
             currentOpen = open
             if open {
                 ensureSidebarMounted()
@@ -294,10 +338,10 @@ struct SidebarDrawerContainer<Sidebar: View, Main: View>: UIViewControllerRepres
             let targetProgress: CGFloat = open ? 1 : 0
             if animated && hasLaidOut {
                 UIView.animate(
-                    withDuration: Motion.Drawer.duration,
+                    withDuration: reduceMotion ? Motion.Appearance.duration : Motion.Drawer.duration,
                     delay: 0,
-                    usingSpringWithDamping: Motion.Drawer.damping,
-                    initialSpringVelocity: Motion.Drawer.velocity,
+                    usingSpringWithDamping: reduceMotion ? 1 : Motion.Drawer.damping,
+                    initialSpringVelocity: reduceMotion ? 0 : Motion.Drawer.velocity,
                     options: [.allowUserInteraction, .beginFromCurrentState],
                     animations: {
                         // Keep page rounded corners & shadow during the slide; snap to flat once shut.
@@ -323,30 +367,38 @@ struct SidebarDrawerContainer<Sidebar: View, Main: View>: UIViewControllerRepres
         @objc private func handleOverlayTap() {
             guard currentOpen else { return }
             isOpenChanged(false)
-            setOpen(false, animated: !reduceMotion)
+            setOpen(false, animated: true)
         }
 
         // MARK: - UIGestureRecognizerDelegate
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            guard presentedViewController == nil,
-                  view.window?.rootViewController?.presentedViewController == nil else {
+            guard let window = view.window, touch.window === window,
+                  view.bounds.contains(touch.location(in: view)),
+                  presentedViewController == nil, mainHost.presentedViewController == nil,
+                  window.rootViewController?.presentedViewController == nil else {
+                trace("outside or presented")
                 return false
             }
             var current = touch.view
             while let candidate = current {
-                if candidate is UITabBar { return false }
-                if candidate is PhotoStackGestureHostView { return false }
+                if candidate is UITabBar || candidate is PhotoStackGestureHostView { return false }
                 if candidate.isFirstResponder && (candidate is UITextField || candidate is UITextView) {
+                    trace("editor")
                     return false
                 }
-                if let scroll = candidate as? UIScrollView,
-                   scroll.isScrollEnabled,
-                   scroll.contentSize.width > scroll.bounds.width + 2 {
+                // Non-editing selectable text may itself be hosted in a UIScrollView.
+                // Reserve truly horizontal surfaces (wide tables, source code, galleries).
+                if let scroll = candidate as? UIScrollView, !(scroll is UITextView),
+                   scroll.isScrollEnabled, scroll.bounds.width > 0,
+                   scroll.contentSize.width > scroll.bounds.width + 2,
+                   scroll.alwaysBounceHorizontal || scroll.contentSize.height <= scroll.bounds.height + 2 {
+                    trace("horizontal \(Int(scroll.contentSize.width))/\(Int(scroll.bounds.width))")
                     return false
                 }
                 current = candidate.superview
             }
+            trace("touch \(Int(touch.location(in: view).y))")
             return true
         }
 
@@ -357,14 +409,22 @@ struct SidebarDrawerContainer<Sidebar: View, Main: View>: UIViewControllerRepres
                 return false
             }
             let velocity = recognizer.velocity(in: view)
-            guard abs(velocity.x) > abs(velocity.y) * 1.4 else { return false }
+            let translation = recognizer.translation(in: view)
+            // Velocity at recognition can be zero after coalesced touch events.
+            // Give established travel priority and keep diagonal/vertical scrolls native.
+            let travel = max(abs(translation.x), abs(translation.y))
+            let direction = travel >= Motion.Drawer.directionTravel ? translation : velocity
+            trace("axis \(Int(direction.x)),\(Int(direction.y))")
+            guard abs(direction.x) > abs(direction.y) * Motion.Drawer.axisRatio else { return false }
+            let underway = visibleFraction()
+            if underway > 0.01 && underway < 0.99 { return true }
             if !currentOpen {
                 let startY = recognizer.location(in: view).y
                 let maxStartY = max(120, view.bounds.height - composerExcludedHeight)
-                if startY > maxStartY { return false }
-                return velocity.x > 0
+                if startY > maxStartY { trace("composer \(Int(maxStartY))"); return false }
+                return direction.x > 0
             }
-            return velocity.x < 0
+            return direction.x < 0
         }
 
         func gestureRecognizer(
@@ -372,6 +432,15 @@ struct SidebarDrawerContainer<Sidebar: View, Main: View>: UIViewControllerRepres
             shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
             true
+        }
+
+        private func visibleFraction() -> CGFloat {
+            guard drawerWidth > 0 else { return 0 }
+            if reduceMotion {
+                return CGFloat(backContainerView.layer.presentation()?.opacity ?? backContainerView.layer.opacity)
+            }
+            let transform = frontShadowView.layer.presentation()?.affineTransform() ?? frontShadowView.transform
+            return min(1, max(0, transform.tx / drawerWidth))
         }
 
         @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
@@ -382,26 +451,40 @@ struct SidebarDrawerContainer<Sidebar: View, Main: View>: UIViewControllerRepres
             case .began:
                 isDragging = true
                 dragStartOpen = currentOpen
+                dragStartFraction = visibleFraction()
+                trace("began")
+                frontShadowView.layer.removeAllAnimations()
+                backContainerView.layer.removeAllAnimations()
+                frontDimView.layer.removeAllAnimations()
+                frontClipView.layer.removeAllAnimations()
                 ensureSidebarMounted()
                 cancelVerticalScrollPans(in: mainHost.view)
                 if let sidebarView = sidebarHost?.view {
                     cancelVerticalScrollPans(in: sidebarView)
                 }
-                let position = dragStartOpen ? max(0, width + min(0, dx)) : max(0, min(width, dx))
+                let position = min(width, max(0, dragStartFraction * width + dx))
                 applyProgress(position / width, revealed: position > 0 || dragStartOpen)
             case .changed:
-                let position = dragStartOpen ? max(0, min(width, width + dx)) : max(0, min(width, dx))
+                let position = min(width, max(0, dragStartFraction * width + dx))
                 applyProgress(position / width, revealed: position > 0 || dragStartOpen)
             case .ended:
                 isDragging = false
-                let prediction = dx + recognizer.velocity(in: view).x * 0.18
-                let threshold = min(65, width * 0.18)
-                let shouldOpen = dragStartOpen
-                    ? !(dx < -threshold || prediction < -width * 0.45)
-                    : (dx > threshold || prediction > width * 0.45)
+                let vx = recognizer.velocity(in: view).x
+                let position = min(width, max(0, dragStartFraction * width + dx))
+                let shouldOpen: Bool
+                if dragStartFraction > 0.01 && dragStartFraction < 0.99 {
+                    shouldOpen = (position + vx * 0.18) > width * 0.5
+                } else {
+                    let prediction = dx + vx * 0.18
+                    let threshold = min(65, width * 0.18)
+                    shouldOpen = dragStartOpen
+                        ? !(dx < -threshold || prediction < -width * 0.45)
+                        : (dx > threshold || prediction > width * 0.45)
+                }
                 if shouldOpen {
                     view.window?.endEditing(true)
                 }
+                trace("end \(Int(dx)) → \(shouldOpen)")
                 currentOpen = shouldOpen
                 if shouldOpen {
                     ensureSidebarMounted()
@@ -409,10 +492,11 @@ struct SidebarDrawerContainer<Sidebar: View, Main: View>: UIViewControllerRepres
                 if shouldOpen != dragStartOpen {
                     isOpenChanged(shouldOpen)
                 }
-                setOpen(shouldOpen, animated: !reduceMotion)
+                setOpen(shouldOpen, animated: true)
             case .cancelled, .failed:
+                trace("cancel")
                 isDragging = false
-                setOpen(dragStartOpen, animated: !reduceMotion)
+                setOpen(dragStartOpen, animated: true)
             default:
                 break
             }

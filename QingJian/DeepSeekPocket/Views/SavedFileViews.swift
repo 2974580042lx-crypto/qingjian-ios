@@ -41,7 +41,7 @@ enum SavedFileLook {
 
 @MainActor
 struct SavedFileRow: View {
-    @EnvironmentObject private var store: AppStore
+    @Environment(\.fileWorkDisplay) private var fileWork
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var landingScale: CGFloat = 1
     @Environment(\.chatZoomSpace) private var zoomSpace
@@ -89,7 +89,7 @@ struct SavedFileRow: View {
         .zoomSource(ChatZoomSource.file(file.id), in: zoomSpace)
         .scaleEffect(reduced ? 1 : landingScale)
         .onAppear {
-            guard !reduced, store.fileWork.consumeLanding(file.id) else { return }
+            guard !reduced, fileWork?.consumeLanding(file.id) == true else { return }
             withAnimation(Motion.quickFade, completionCriteria: .logicallyComplete) {
                 landingScale = Motion.Work.landingScale
             } completion: { withAnimation(Motion.lively) { landingScale = 1 } }
@@ -219,17 +219,25 @@ final class FileWorkDisplay {
         let message: UUID
         var title: String
         var fraction: Double?
+        var sequence: Int64? = nil
     }
     private(set) var jobs: [String: Job] = [:]
-    @ObservationIgnored private var latestFiles: Set<UUID> = []
-    @ObservationIgnored private var landedAt = Date.distantPast
+    @ObservationIgnored private var landedAtByID: [UUID: Date] = [:]
 
     func begin(step: ToolActivity, thread: UUID, message: UUID) {
-        jobs[step.id] = Job(id: step.id, thread: thread, message: message, title: step.title)
+        withAnimation(Motion.fade) {
+            jobs[step.id] = Job(id: step.id, thread: thread, message: message, title: step.title)
+        }
     }
     func accept(_ update: FileJobUpdate, for id: String) -> Bool {
         guard var job = jobs[id] else { return true }
-        if let fraction = update.fraction {
+        if let sequence = update.sequence {
+            guard sequence >= (job.sequence ?? 0) else { return false }
+            job.sequence = sequence
+        }
+        if update.clearsFraction {
+            job.fraction = nil
+        } else if let fraction = update.fraction {
             guard fraction.isFinite, fraction >= (job.fraction ?? 0) else { return false }
             job.fraction = min(1, fraction)
         }
@@ -237,14 +245,21 @@ final class FileWorkDisplay {
         jobs[id] = job
         return true
     }
-    func end(_ id: String) { jobs.removeValue(forKey: id) }
+    func end(_ id: String) {
+        withAnimation(Motion.fade) {
+            _ = jobs.removeValue(forKey: id)
+        }
+    }
     func noteLanding(_ ids: [UUID]) {
         guard !ids.isEmpty else { return }
-        latestFiles = Set(ids)
-        landedAt = Date()
+        let now = Date()
+        let window = Motion.Work.settle * 2
+        landedAtByID = landedAtByID.filter { now.timeIntervalSince($0.value) < window }
+        for id in ids { landedAtByID[id] = now }
     }
     func consumeLanding(_ id: UUID) -> Bool {
-        latestFiles.remove(id) != nil && Date().timeIntervalSince(landedAt) < Motion.Work.settle * 2
+        guard let at = landedAtByID.removeValue(forKey: id) else { return false }
+        return Date().timeIntervalSince(at) < Motion.Work.settle * 2
     }
 }
 
@@ -267,9 +282,11 @@ struct WorkProgressLine: View {
 struct PendingSavedFiles: View {
     let threadID: UUID?
     let messageID: UUID
-    @EnvironmentObject private var store: AppStore
+    @Environment(\.fileWorkDisplay) private var fileWork
     var body: some View {
-        ForEach(store.fileWork.jobs.values.filter { $0.message == messageID && $0.thread == threadID }.sorted { $0.id < $1.id }) { job in
+        let active = (fileWork?.jobs.values.filter { $0.message == messageID && $0.thread == threadID } ?? [])
+            .sorted { $0.id < $1.id }
+        ForEach(active) { job in
             VStack(alignment: .leading, spacing: Space.s) {
                 Label(job.title, systemImage: "doc").font(TypeScale.caption).lineLimit(2)
                 WorkProgressLine(fraction: job.fraction)
@@ -277,5 +294,38 @@ struct PendingSavedFiles: View {
             .foregroundStyle(Ink.ink2).padding(.vertical, Space.s)
             .transition(.opacity)
         }
+    }
+}
+
+struct FileImportFeedback {
+    var fraction: Double?
+    var receipt: String?
+    mutating func completed(_ count: Int, of total: Int) {
+        fraction = total > 0 ? Double(count) / Double(total) : nil
+    }
+}
+
+struct ImportProgressLabel: View {
+    let text: String
+    let fraction: Double?
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            Text(text).font(TypeScale.caption).foregroundStyle(Ink.ink2).lineLimit(2)
+            WorkProgressLine(fraction: fraction)
+        }
+    }
+}
+
+struct CompletionTick: View {
+    @State private var drawn = false
+    var body: some View {
+        StepOutcomeGlyph(status: drawn ? .done : .running) { Color.clear }
+            .frame(width: SymbolSize.inline, height: SymbolSize.inline)
+            .accessibilityLabel("已完成")
+            .task {
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                drawn = true
+            }
     }
 }

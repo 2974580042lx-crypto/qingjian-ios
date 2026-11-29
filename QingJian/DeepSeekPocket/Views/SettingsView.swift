@@ -21,6 +21,7 @@ struct SettingsView: View {
     @State private var showKey = false
     // A long default instruction stays folded to two lines until opened.
     @State private var promptExpanded = false
+    @State private var advancedExpanded = false
     @State private var saved = false
     @State private var loadedSettings = false
     @State private var showProfile = ProcessInfo.processInfo.arguments.contains("--preview-profile")
@@ -70,7 +71,7 @@ struct SettingsView: View {
                                     draftSettings.provider = newValue
                                 }
                             }
-                        )) {
+                        ).selectionFeedback()) {
                             ForEach(AIProvider.allCases) { Text($0.title).tag($0) }
                         }
                     }
@@ -259,20 +260,20 @@ struct SettingsView: View {
                         Text("测试连接只检查密钥和账户余额，不发送聊天内容。点右上角保存后，Key 才会保存在这台手机的钥匙串里，不随聊天备份导出。聊天时，消息及选定的历史上下文会传给 DeepSeek。")
                     }
                     Section("回答方式") {
-                        Picker("模型", selection: $draftSettings.model) {
+                        Picker("模型", selection: $draftSettings.model.selectionFeedback()) {
                             ForEach(DeepSeekModel.allCases) { model in Text(model.title).tag(model) }
                         }
-                        Toggle("深度思考", isOn: $draftSettings.thinkingEnabled).tint(Ink.seal)
+                        Toggle("深度思考", isOn: $draftSettings.thinkingEnabled.selectionFeedback()).tint(Ink.seal)
                         if draftSettings.thinkingEnabled {
-                            Picker("思考程度", selection: $draftSettings.effort) {
+                            Picker("思考程度", selection: $draftSettings.effort.selectionFeedback()) {
                                 ForEach(ThinkingEffort.allCases) { effort in Text(effort.title).tag(effort) }
                             }
                         }
-                        DisclosureGroup("高级设置") {
-                        Picker("每次输出上限", selection: $draftSettings.maxOutputTokens) {
+                        DisclosureGroup("高级设置", isExpanded: $advancedExpanded.animation(Motion.list.motionSafe)) {
+                        Picker("每次输出上限", selection: $draftSettings.maxOutputTokens.selectionFeedback()) {
                             ForEach([4096, 8192, 16384, 32768, 65536], id: \.self) { value in Text("\(value) tokens").tag(value) }
                         }
-                        Picker("携带的历史消息", selection: $draftSettings.contextMessageLimit) {
+                        Picker("携带的历史消息", selection: $draftSettings.contextMessageLimit.selectionFeedback()) {
                             ForEach([10, 20, 40, 80, 100, 200, 400], id: \.self) { value in Text("最近 \(value) 条").tag(value) }
                         }
                         }
@@ -301,25 +302,25 @@ struct SettingsView: View {
     private var chatPage: some View {
         page("聊天与指令", saves: true) {
                     Section {
-                        Picker("辅助调用", selection: Binding(get: { draftSettings.auxiliaryProviderPolicy ?? .deepSeek }, set: { draftSettings.auxiliaryProviderPolicy = $0 })) {
+                        Picker("辅助调用", selection: Binding(get: { draftSettings.auxiliaryProviderPolicy ?? .deepSeek }, set: { draftSettings.auxiliaryProviderPolicy = $0 }).selectionFeedback()) {
                             ForEach(AuxiliaryProviderPolicy.allCases) { Text($0.title).tag($0) }
                         }
                         Toggle("先判断再取用", isOn: Binding(get: { draftSettings.routesTurns },
-                            set: { draftSettings.turnRouter = $0 })).tint(Ink.seal)
+                            set: { draftSettings.turnRouter = $0 }).selectionFeedback()).tint(Ink.seal)
                         if draftSettings.routesTurns {
                             Picker("判断用的模型", selection: Binding(get: { draftSettings.turnRouterModel ?? .gptSol },
-                                                                  set: { draftSettings.turnRouterModel = $0 })) {
+                                                                  set: { draftSettings.turnRouterModel = $0 }).selectionFeedback()) {
                                 ForEach(TurnRouterModel.allCases) { Text($0.title).tag($0) }
                             }
                         }
                         Toggle("长对话提醒浓缩", isOn: Binding(get: { draftSettings.offersCompaction },
-                            set: { draftSettings.compactionOffer = $0 })).tint(Ink.seal)
+                            set: { draftSettings.compactionOffer = $0 }).selectionFeedback()).tint(Ink.seal)
                     } header: { Text("省钱") } footer: {
                         Text("\((draftSettings.auxiliaryProviderPolicy ?? .deepSeek).detail)\n「先判断再取用」：DeepSeek 回答前，先判断这句话要不要联网、查项目资料或翻以前的对话，取到的内容直接附上，回答本身不带工具，上下文缓存更容易命中。要生成文件、下载、整理文件、跑代码、动 GitHub，或消息里带链接时照常用工具；纯角色扮演不做判断。判断默认用 GPT 6.2 Sol（走订阅额度，最多等 8 秒），订阅用不了时自动改用 DeepSeek Flash。")
                     }
                     Section {
                         Toggle("猜你回复", isOn: Binding(get: { draftSettings.shouldSuggestReplies },
-                            set: { draftSettings.replySuggestionsEnabled = $0 })).tint(Ink.seal)
+                            set: { draftSettings.replySuggestionsEnabled = $0 }).selectionFeedback()).tint(Ink.seal)
                     } header: { Text("回复建议") } footer: {
                         Text("回答完成后，生成 1～3 条回复草稿。点选后可在输入框修改，再自己发送。只参考当前对话。")
                     }
@@ -382,7 +383,7 @@ struct SettingsView: View {
                     Picker(provider.title, selection: Binding(
                         get: { WebSearchRouting.channel(for: provider) },
                         set: { store.setWebSearchChannel($0, for: provider) }
-                    )) {
+                    ).selectionFeedback()) {
                         ForEach(WebSearchRouting.availableChannels(for: provider)) { channel in
                             Text(channel.title).tag(channel)
                         }
@@ -560,7 +561,7 @@ struct OpenAISpeechSettings: View {
     var body: some View {
         Group {
             Section {
-                Picker("朗读方式", selection: $engineRaw) {
+                Picker("朗读方式", selection: $engineRaw.selectionFeedback()) {
                     ForEach(SpeechEnginePreference.allCases) { option in
                         Text(option.shortLabel).tag(option.rawValue)
                     }
@@ -577,7 +578,7 @@ struct OpenAISpeechSettings: View {
                     Slider(value: $systemRate, in: 0.40...0.60, step: 0.02)
                         .tint(Ink.seal)
                 }
-                Toggle("回复后自动朗读", isOn: $autoPlay)
+                Toggle("回复后自动朗读", isOn: $autoPlay.selectionFeedback())
                     .tint(Ink.seal)
                     .disabled(selectedEngine == .openAI && !speech.hasKey)
                 HStack {
@@ -596,7 +597,7 @@ struct OpenAISpeechSettings: View {
                     do { try speech.saveKey(key); saved = true }
                     catch { issue = error.localizedDescription }
                 }
-                Picker("GPT 声音", selection: $voice) {
+                Picker("GPT 声音", selection: $voice.selectionFeedback()) {
                     ForEach(OpenAISpeech.voices, id: \.self) { Text($0.capitalized).tag($0) }
                 }
                 Link("领取 API 额度", destination: URL(string: "https://chatgpt.com/settings/billing")!)
@@ -1051,7 +1052,7 @@ struct UnifiedRestorePreviewSheet: View {
                 }
                 if supportsModeChoice {
                     Section {
-                        Picker("恢复方式", selection: $mode) {
+                        Picker("恢复方式", selection: $mode.selectionFeedback()) {
                             ForEach(UnifiedRestoreMode.allCases) { item in
                                 Text(item.title).tag(item)
                             }

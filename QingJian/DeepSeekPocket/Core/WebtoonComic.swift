@@ -180,14 +180,13 @@ struct ComicEpubJob: Sendable {
 
     let order: ComicOrder
     let root: URL
-    let report: @Sendable (String) async -> Void
-    var progress: (@Sendable (String, Double) async -> Void)? = nil
+    let update: @Sendable (FileJobUpdate) async -> Void
 
     func run() async throws -> FileToolResult {
         guard let series = WebtoonSite.series(from: order.url) else { throw ComicError.unsupported }
         let session = Self.makeSession()
         defer { session.finishTasksAndInvalidate() }
-        await report("正在读取漫画目录")
+        await update(FileJobUpdate(text: "正在读取漫画目录"))
 
         // The list, newest first: read until the first wanted episode has been seen.
         guard let firstPage = series.list(page: 1) else { throw ComicError.unsupported }
@@ -208,7 +207,7 @@ struct ComicEpubJob: Sendable {
         var page = 2
         while (known.keys.min() ?? 0) > from, page <= 200 {
             try Task.checkCancellation()
-            await report("正在读取漫画目录 · 第 \(page) 页")
+            await update(FileJobUpdate(text: "正在读取漫画目录 · 第 \(page) 页"))
             guard let next = series.list(page: page) else { break }
             let listHTML = try await Self.text(next, session: session)
             let found = WebtoonSite.episodes(fromListHTML: listHTML)
@@ -264,10 +263,9 @@ struct ComicEpubJob: Sendable {
                 guard Date().timeIntervalSince(lastReport) > 0.4 else { return }
                 lastReport = Date()
                 let title = "下载漫画《\(comicTitle)》· 第 \(position + 1)/\(wanted.count) 话 · \(done)/\(pages.count) 张 · \(SermoFiles.sizeText(bytes))"
-                if let progress {
-                    let episodes = Double(position) + Double(done) / Double(pages.count)
-                    await progress(title, episodes / Double(wanted.count))
-                } else { await report(title) }
+                let episodes = Double(position) + Double(done) / Double(pages.count)
+                let fraction = episodes / Double(wanted.count)
+                await update(FileJobUpdate(text: title, fraction: fraction))
             }
             let missing = pages.count - files.count
             let added = try writer.addChapter(title: title, pictures: files)
@@ -285,7 +283,7 @@ struct ComicEpubJob: Sendable {
         guard writer.chapterCount > 0 else {
             throw ComicError.nothingDownloaded(skipped.first ?? "网站没有给出图片。")
         }
-        await report("正在打包 EPUB")
+        await update(FileJobUpdate(text: "正在打包 EPUB", clearsFraction: true))
         try writer.finish()
         finished = true
 

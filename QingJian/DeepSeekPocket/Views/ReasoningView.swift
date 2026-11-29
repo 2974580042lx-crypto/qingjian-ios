@@ -12,6 +12,7 @@ enum ThinkingSteps {
 
 // Holds no store, so finished messages do not redraw while another answer streams.
 struct ThinkingRow: View {
+    @Environment(\.flowerMessageID) private var flowerTarget
     @Environment(\.chatZoomSpace) private var zoomSpace
     let message: ChatMessage
     let open: () -> Void
@@ -26,13 +27,12 @@ struct ThinkingRow: View {
         Button(action: open) {
             HStack(spacing: 7) {
                 // The flower breathes while it thinks, and slows to rest, grey, when it is done.
-                ThinkingMark(live: live, size: Motion.Flower.working, tint: live ? Ink.seal : Ink.ink3.opacity(0.8))
+                ThinkingMark(live: live && flowerTarget != message.id, size: Motion.Flower.working, tint: live ? Ink.seal : Ink.ink3.opacity(0.8), phaseID: message.id)
                     .modifier(FlowerLanding(id: message.id))
                 if live {
                     line(head: snippet.isEmpty ? "正在思考…" : snippet)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                        .shimmering()
                         .transition(.opacity)
                 } else {
                     line(head: message.thinkingSeconds.map { "已思考 \($0) 秒" } ?? "思考过程")
@@ -71,13 +71,17 @@ struct ThinkingMark: View {
     var live: Bool
     var size: CGFloat = 18
     var blooms = false
+    var outlined = false
     var tint: Color = Ink.seal
+    var phaseID: UUID? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.motionLowPower) private var lowPower
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.motionVisible) private var motionVisible
     @State private var born = Date()
     @State private var stoppedAt: Date?
     @State private var restAngle: Double = 0
+    @State private var stoppedBreathOffset: Double = 0
     // Bumped once the flower is at rest, so the clock below stops ticking.
     @State private var restTick = 0
 
@@ -85,11 +89,14 @@ struct ThinkingMark: View {
     private static let settle: Double = Motion.Work.settle            // seconds to come to rest
     private static let bloom: Double = 0.95             // seconds to unfold
 
+    private var clockPermitted: Bool { !reduceMotion && !lowPower && scenePhase == .active && motionVisible }
+
     var body: some View {
         let _ = restTick
         Group {
-            if reduceMotion || lowPower || scenePhase != .active {
-                canvas(at: Date(), still: true)
+            if !clockPermitted {
+                let fixedAngle: Double = reduceMotion ? 0 : (stoppedAt != nil ? restAngle + Self.turn * Self.settle / 2 : restAngle)
+                canvas(at: Date(), still: true, fixedAngle: fixedAngle)
             } else if needsClock {
                 TimelineView(.animation) { frame in canvas(at: frame.date) }
             } else {
@@ -100,18 +107,27 @@ struct ThinkingMark: View {
         .onChange(of: live) { _, now in
             let at = Date()
             if now {
-                // Pick up turning from where it stopped.
-                restAngle = angle(at: at)
+                let coast = stoppedAt.map { min(Self.settle, max(0, at.timeIntervalSince($0))) } ?? 0
+                let resumedAngle = restAngle + Self.turn * (coast - coast * coast / (2 * Self.settle))
+                let resumedBreath = stoppedBreathOffset + coast
+                if let phaseID, stoppedAt != nil {
+                    FlowerPhaseClock.shared.rebase(phaseID, angle: resumedAngle, breathOffset: resumedBreath, at: at)
+                }
+                restAngle = resumedAngle
+                stoppedBreathOffset = resumedBreath
+                born = at
                 stoppedAt = nil
-                born = at.addingTimeInterval(-restAngle / Self.turn)
             } else {
-                restAngle = angle(at: at)
+                let clock = liveClock(at: at)
+                let elapsed = max(0, at.timeIntervalSince(clock.startedAt))
+                restAngle = clock.baseAngle + elapsed * Self.turn
+                stoppedBreathOffset = clock.breathOffset + elapsed
                 stoppedAt = at
             }
         }
         // Stop the clock once the flower is at rest.
-        .task(id: TaskKey(live: live, stopped: stoppedAt, blooms: blooms)) {
-            guard !live else { return }
+        .task(id: TaskKey(live: live, stopped: stoppedAt, blooms: blooms, active: clockPermitted)) {
+            guard !live, clockPermitted else { return }
             let remaining = max(blooms ? Self.bloom - Date().timeIntervalSince(born) : 0,
                                 stoppedAt.map { Self.settle - Date().timeIntervalSince($0) } ?? 0)
             guard remaining > 0 else { return }
@@ -121,7 +137,7 @@ struct ThinkingMark: View {
         .accessibilityHidden(true)
     }
 
-    private struct TaskKey: Equatable { let live: Bool; let stopped: Date?; let blooms: Bool }
+    private struct TaskKey: Equatable { let live: Bool; let stopped: Date?; let blooms: Bool; let active: Bool }
 
     private var needsClock: Bool {
         if live { return true }
@@ -131,40 +147,65 @@ struct ThinkingMark: View {
         return false
     }
 
-    /// 1 while thinking, easing to 0 as it comes to rest.
+    private func liveClock(at date: Date) -> FlowerPhaseClock.Entry {
+        if let phaseID {
+            return FlowerPhaseClock.shared.entry(for: phaseID, at: date)
+        }
+        return FlowerPhaseClock.Entry(startedAt: born, baseAngle: restAngle, breathOffset: stoppedBreathOffset)
+    }
+
+    /// 0 → 1 easing in as thinking begins, and 1 → 0 easing out as it comes to rest.
     private func liveness(at date: Date) -> Double {
-        if live { return 1 }
+        if live {
+            let clock = liveClock(at: date)
+            let elapsed = max(0, date.timeIntervalSince(clock.startedAt))
+            let r = min(1, elapsed / Motion.Flower.livenessRamp)
+            return 1 - (1 - r) * (1 - r)
+        }
         guard let stoppedAt else { return 0 }
-        let d = date.timeIntervalSince(stoppedAt) / Self.settle
+        let d = max(0, date.timeIntervalSince(stoppedAt)) / Self.settle
         return d >= 1 ? 0 : (1 - d) * (1 - d)
     }
 
     private func angle(at date: Date) -> Double {
-        if live { return date.timeIntervalSince(born) * Self.turn }
+        if live {
+            let clock = liveClock(at: date)
+            return clock.baseAngle + max(0, date.timeIntervalSince(clock.startedAt)) * Self.turn
+        }
         guard let stoppedAt else { return restAngle }
         // Decelerate evenly to a stop over `settle`.
         let d = min(Self.settle, max(0, date.timeIntervalSince(stoppedAt)))
         return restAngle + Self.turn * (d - d * d / (2 * Self.settle))
     }
 
-    private func canvas(at date: Date, still: Bool = false) -> some View {
-        let t: Double = still ? 10 : date.timeIntervalSince(born)
+    private func breathTime(at date: Date) -> Double {
+        if live {
+            let clock = liveClock(at: date)
+            return clock.breathOffset + max(0, date.timeIntervalSince(clock.startedAt))
+        }
+        guard let stoppedAt else { return stoppedBreathOffset }
+        return stoppedBreathOffset + max(0, date.timeIntervalSince(stoppedAt))
+    }
+
+    private func canvas(at date: Date, still: Bool = false, fixedAngle: Double = 0) -> some View {
+        let bloomT: Double = still ? 10 : date.timeIntervalSince(born)
+        let t: Double = still ? 0 : breathTime(at: date)
         let alive: Double = still ? 0 : liveness(at: date)
-        let rotation: Double = still ? 0 : angle(at: date)
+        let rotation: Double = still ? fixedAngle : angle(at: date)
         return Canvas { context, canvasSize in
             let side = min(canvasSize.width, canvasSize.height)
             let center = CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2)
             let dot: CGFloat = side * 0.26
             let ring: CGFloat = side * 0.34
             // The seed, a touch smaller, arrives first when blooming.
-            let seedGrow: CGFloat = blooms ? Self.overshoot(t / 0.32) : 1
+            let seedGrow: CGFloat = blooms ? Self.overshoot(bloomT / 0.32) : 1
             let seed: CGFloat = dot * 0.7 * seedGrow
             if seed > 0.1 {
                 context.fill(Path(ellipseIn: CGRect(x: center.x - seed / 2, y: center.y - seed / 2, width: seed, height: seed)),
                              with: .color(tint))
             }
             for index in 0..<5 {
-                let grow: CGFloat = blooms ? Self.overshoot((t - 0.12 - Double(index) * 0.07) / 0.62) : 1
+                let grow: CGFloat = blooms ? Self.overshoot((bloomT - 0.12 - Double(index) * 0.07) / 0.62) : 1
                 guard grow > 0.01 else { continue }
                 // A breath running round the ring: each petal a fifth of a cycle behind.
                 let phase: Double = (t / 1.25 - Double(index) / 5).truncatingRemainder(dividingBy: 1)
@@ -179,7 +220,9 @@ struct ThinkingMark: View {
                 let d: CGFloat = dot * shrink * grow
                 var petal = context
                 petal.opacity = opacity
-                petal.fill(Path(ellipseIn: CGRect(x: x - d / 2, y: y - d / 2, width: d, height: d)), with: .color(tint))
+                let shape = Path(ellipseIn: CGRect(x: x - d / 2, y: y - d / 2, width: d, height: d))
+                if outlined { petal.stroke(shape, with: .color(tint), lineWidth: max(0.8, side / 20)) }
+                else { petal.fill(shape, with: .color(tint)) }
             }
         }
     }
@@ -208,7 +251,8 @@ struct ThinkingSheet: View {
     @State private var display: Display = ProcessInfo.processInfo.arguments.contains("--preview-reasoning-bilingual") ? .bilingual : .translated
     private enum Display: String, CaseIterable { case original = "原文", translated = "中文", bilingual = "双语" }
     private var message: ChatMessage? {
-        store.threads.first(where: { $0.id == target.threadID })?.messages.first(where: { $0.id == target.messageID })
+        guard let thread = store.threads.first(where: { $0.id == target.threadID }), !store.isHidden(thread) else { return nil }
+        return thread.messages.first(where: { $0.id == target.messageID })
     }
     private var busy: Bool { store.isTranslating(threadID: target.threadID, messageID: target.messageID) }
 
@@ -274,7 +318,7 @@ struct ThinkingSheet: View {
     @ViewBuilder private func tools(_ message: ChatMessage) -> some View {
         HStack(spacing: Space.m) {
             if message.reasoningTranslation != nil {
-                Picker("显示方式", selection: $display) {
+                Picker("显示方式", selection: $display.selectionFeedback()) {
                     ForEach(Display.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented).frame(maxWidth: 220)
             }
@@ -309,7 +353,7 @@ struct ThinkingSheet: View {
             }
             ThinkingTimeline(steps: ThinkingSteps.split(translated), live: false)
         } else {
-            ThinkingTimeline(steps: ThinkingSteps.split(message.reasoning), live: live)
+            ThinkingTimeline(steps: ThinkingSteps.split(message.reasoning), live: live, phaseID: message.id)
         }
     }
 
@@ -327,6 +371,7 @@ struct ThinkingStepPage: Hashable {
 struct ThinkingTimeline: View {
     let steps: [String]
     let live: Bool
+    var phaseID: UUID? = nil
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
@@ -348,7 +393,7 @@ struct ThinkingTimeline: View {
     private func row(_ step: String, last: Bool, chevron: Bool) -> some View {
         HStack(alignment: .top, spacing: 14) {
             Group {
-                if live && last { ThinkingMark(live: true, size: 12) } else { Circle().fill(Ink.seal.opacity(0.36)).frame(width: 8, height: 8) }
+                if live && last { ThinkingMark(live: true, size: 12, phaseID: phaseID) } else { Circle().fill(Ink.seal.opacity(0.36)).frame(width: 8, height: 8) }
             }
             .frame(width: 9).padding(.top, Space.s)
             Text(step).font(TypeScale.serif(15)).lineSpacing(6).foregroundStyle(Ink.ink)

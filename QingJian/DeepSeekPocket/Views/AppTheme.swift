@@ -801,3 +801,34 @@ enum Personal {
         return String(format: "#%02X%02X%02X", byte(r), byte(g), byte(b))
     }
 }
+
+struct QuietEmptyState: View {
+    let text: String
+    @State private var shown = false
+    var body: some View {
+        VStack(spacing: Space.s) {
+            ThinkingMark(live: false, size: SymbolSize.toolbar, outlined: true, tint: Ink.ink3)
+            Text(text).font(TypeScale.caption).foregroundStyle(Ink.ink3).multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity).padding(.vertical, Space.m)
+        .opacity(shown ? 1 : 0).onAppear { withAnimation(Motion.fade) { shown = true } }
+    }
+}
+
+struct LoadingPlaceholder: View {
+    var body: some View {
+        RoundedRectangle(cornerRadius: Radius.small, style: .continuous)
+            .fill(Ink.ink.opacity(0.07)).shimmering()
+            .transition(.opacity).accessibilityHidden(true)
+    }
+}
+
+extension Binding where Value: Equatable {
+    @MainActor func selectionFeedback() -> Binding<Value> {
+        Binding(get: { wrappedValue }, set: { value, transaction in
+            let previous = wrappedValue
+            self.transaction(transaction).wrappedValue = value
+            if previous != value && self.wrappedValue == value { Haptic.select() }
+        })
+    }
+}

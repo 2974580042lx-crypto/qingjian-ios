@@ -6,6 +6,8 @@ struct UsageCalendarView: View {
     let ledger: UsageLedger
     var showsDetailLink: Bool = true
     @State private var selected = Date()
+    @State private var revealed = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
     private let calendar: Calendar = {
         var value = Calendar(identifier: .gregorian)
         value.firstWeekday = 2
@@ -24,6 +26,8 @@ struct UsageCalendarView: View {
                 grid(weeks: max(8, min(26, Int((proxy.size.width - labelWidth) / (cell + gap)))))
             }
             .frame(height: 16 + 7 * cell + 6 * gap)
+            .opacity(revealed ? 1 : 0)
+            .onAppear { withAnimation(reduced ? Motion.fade : Motion.Appearance.calendar) { revealed = true } }
             HStack(spacing: 3) {
                 Spacer()
                 Text("少")
@@ -40,6 +44,8 @@ struct UsageCalendarView: View {
                 }
             }
             .font(TypeScale.caption).monospacedDigit()
+            .contentTransition(reduced ? .opacity : .numericText())
+            .animation(reduced ? Motion.fade : Motion.snappy, value: selected)
             .padding(.top, 10).overlay(alignment: .top) { InkRule() }
             .accessibilityIdentifier("usage-selected-day")
             HStack(alignment: .top) {
@@ -102,7 +108,7 @@ struct UsageCalendarView: View {
                                             RoundedRectangle(cornerRadius: 3).stroke(Ink.ink, lineWidth: 1.5).padding(-1.5)
                                         }
                                     }
-                                    .onTapGesture { selected = date }
+                                    .onTapGesture { if !calendar.isDate(selected, inSameDayAs: date) { Haptic.select() }; withAnimation(reduced ? Motion.fade : Motion.snappy) { selected = date } }
                                     .accessibilityLabel("\(date.formatted(date: .abbreviated, time: .omitted))，\(tokens) tokens")
                             }
                         }
@@ -126,7 +132,7 @@ struct UsageCalendarView: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title).font(TypeScale.tiny).foregroundStyle(Ink.ink3)
             HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Text(compact(usage.tokens)).font(TypeScale.ui(20, weight: .semibold)).monospacedDigit()
+                Text(compact(revealed ? usage.tokens : 0)).modifier(SourceCountMotion(count: revealed ? usage.tokens : 0)).font(TypeScale.ui(20, weight: .semibold)).monospacedDigit()
                 if usage.cost > 0 {
                     Text(Pricing.label(usage.cost)).font(TypeScale.tiny).foregroundStyle(Ink.ink3).monospacedDigit()
                 }
@@ -179,6 +185,7 @@ struct UsageDashboardView: View {
 @MainActor
 struct UsageDetailsView: View {
     let ledger: UsageLedger
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var period = UsagePeriod.week
     @State private var now = Date()
     @State private var exportURL: URL?
@@ -233,7 +240,7 @@ struct UsageDetailsView: View {
             }
 
             Section {
-                Picker("日期范围", selection: $period) {
+                Picker("日期范围", selection: $period.selectionFeedback()) {
                     ForEach(UsagePeriod.allCases) { Text($0.rawValue).tag($0) }
                 }
                 .pickerStyle(.segmented)
@@ -264,6 +271,8 @@ struct UsageDetailsView: View {
                 Text("缓存命中的算力开销通常只有普通输入的约 1 折，实际最吃额度的是输出与深度思考。「折算等效输出参考」按缓存 0.1×、新输入 0.25×、输出 1× 粗略折算，方便你直观感受聊天在周额度里占多少分量；精确剩余百分比请以官网为准。")
             }
             .monospacedDigit()
+            .contentTransition(reduced ? .opacity : .numericText())
+            .animation(reduced ? Motion.fade : Motion.snappy, value: period)
 
             Section("\(period.rawValue)全平台合计") {
                 LabeledContent("总用量", value: "\(total.tokens.formatted()) tokens")
@@ -272,6 +281,8 @@ struct UsageDetailsView: View {
                 LabeledContent("有记录的日期", value: "\(records.count) 天")
             }
             .monospacedDigit()
+            .contentTransition(reduced ? .opacity : .numericText())
+            .animation(reduced ? Motion.fade : Motion.snappy, value: period)
 
             Section {
                 LabeledContent("DeepSeek Flash", value: "\(total.flashTokens.formatted()) tokens")
@@ -293,6 +304,8 @@ struct UsageDetailsView: View {
                 Text("花费仅统计 DeepSeek 按量付费的估算人民币金额，实际扣费以服务商账单为准。")
             }
             .monospacedDigit()
+            .contentTransition(reduced ? .opacity : .numericText())
+            .animation(reduced ? Motion.fade : Motion.snappy, value: period)
 
             Section {
                 if records.isEmpty {
@@ -318,6 +331,8 @@ struct UsageDetailsView: View {
                             }
                         }
                         .monospacedDigit()
+                        .contentTransition(reduced ? .opacity : .numericText())
+                        .animation(reduced ? Motion.fade : Motion.snappy, value: period)
                         .padding(.vertical, 3)
                     }
                 }

@@ -7,6 +7,8 @@ struct ProjectSkillsView: View {
     @EnvironmentObject private var store: AppStore
     let projectID: UUID
     @State private var editing: ProjectSkillDraft?
+    @State private var savedID: UUID?
+    @State private var pendingSavedID: UUID?
 
     private var skills: [ProjectSkill] { store.project(projectID)?.skills ?? [] }
 
@@ -44,6 +46,9 @@ struct ProjectSkillsView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.pressFeedback)
+                        .overlay(alignment: .trailing) {
+                            if savedID == skill.id { CompletionTick().allowsHitTesting(false) }
+                        }
                         .swipeActions {
                             Button("删除", role: .destructive) { store.deleteSkill(skill.id, in: projectID) }
                         }
@@ -64,8 +69,18 @@ struct ProjectSkillsView: View {
                     .disabled(skills.count >= ProjectSkill.countLimit)
             }
         }
-        .sheet(item: $editing) { draft in
-            ProjectSkillEditor(projectID: projectID, draft: draft).environmentObject(store)
+        .task(id: savedID) {
+            guard savedID != nil else { return }
+            try? await Task.sleep(for: Motion.Project.markHold)
+            guard !Task.isCancelled else { return }
+            withAnimation(Motion.fade) { savedID = nil }
+        }
+        .sheet(item: $editing, onDismiss: {
+            guard let id = pendingSavedID else { return }
+            pendingSavedID = nil
+            savedID = id
+        }) { draft in
+            ProjectSkillEditor(projectID: projectID, draft: draft, onSaved: { pendingSavedID = $0 }).environmentObject(store)
         }
     }
 }
@@ -94,6 +109,7 @@ struct ProjectSkillEditor: View {
     @Environment(\.dismiss) private var dismiss
     let projectID: UUID
     let draft: ProjectSkillDraft
+    var onSaved: (UUID) -> Void = { _ in }
     @State private var name = ""
     @State private var whenToUse = ""
     @State private var bodyText = ""
@@ -149,7 +165,7 @@ struct ProjectSkillEditor: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("保存") {
                         guard let skill = candidate else { return }
-                        if store.saveSkill(skill, in: projectID) { dismiss() }
+                        if store.saveSkill(skill, in: projectID) { onSaved(skill.id); dismiss() }
                     }
                     .fontWeight(.semibold)
                     .disabled(candidate == nil)

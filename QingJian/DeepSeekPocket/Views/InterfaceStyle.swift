@@ -40,11 +40,29 @@ enum AppearanceMode: String, CaseIterable, Identifiable, Sendable {
 struct AppearancePicker: View {
     @AppStorage(AppearanceMode.key) private var appearance = AppearanceMode.system.rawValue
     var body: some View {
-        Picker("白天与夜晚", selection: $appearance) {
+        Picker("白天与夜晚", selection: Binding(get: { appearance }, set: { new in
+            guard appearance != new else { return }
+            let nextMode = AppearanceMode(rawValue: new) ?? .system
+            let update = { appearance = new; InkAppearance.apply() }
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            if let window = scenes.first(where: { $0.activationState == .foregroundActive })?.keyWindow {
+                let currentEffective = window.traitCollection.userInterfaceStyle
+                let nextEffective: UIUserInterfaceStyle
+                switch nextMode {
+                case .light: nextEffective = .light
+                case .dark: nextEffective = .dark
+                case .system: nextEffective = window.windowScene?.traitCollection.userInterfaceStyle ?? currentEffective
+                }
+                if currentEffective != nextEffective {
+                    UIView.transition(with: window, duration: Motion.Appearance.duration,
+                                      options: [.transitionCrossDissolve, .allowUserInteraction, .beginFromCurrentState, .allowAnimatedContent],
+                                      animations: update)
+                } else { update() }
+            } else { update() }
+        }).selectionFeedback()) {
             ForEach(AppearanceMode.allCases) { mode in Text(mode.title).tag(mode.rawValue) }
         }
         .accessibilityIdentifier("appearance-mode")
-        .onChange(of: appearance) { _, _ in InkAppearance.apply() }
     }
 }
 
@@ -111,8 +129,8 @@ struct PersonalizationView: View {
                     HStack { Text("正文字号"); Spacer(); Text("\(Int(readingSize))").foregroundStyle(Ink.ink3).monospacedDigit() }
                     Slider(value: $readingSize, in: 14...22, step: 1).tint(Ink.seal)
                 }
-                Toggle("正文稍粗", isOn: Binding(get: { Personal.mediumBody }, set: { Personal.setMediumBody($0) })).tint(Ink.seal)
-                Toggle("加粗使用强调色", isOn: Binding(get: { Personal.boldUsesAccent }, set: { Personal.setBoldUsesAccent($0) })).tint(Ink.seal)
+                Toggle("正文稍粗", isOn: Binding(get: { Personal.mediumBody }, set: { Personal.setMediumBody($0) }).selectionFeedback()).tint(Ink.seal)
+                Toggle("加粗使用强调色", isOn: Binding(get: { Personal.boldUsesAccent }, set: { Personal.setBoldUsesAccent($0) }).selectionFeedback()).tint(Ink.seal)
                 choice("行距", key: Personal.spacingKey, fallback: "standard",
                        options: [("compact", "紧凑"), ("standard", "标准"), ("loose", "宽松")])
             } header: { Text("文字") } footer: {
@@ -131,7 +149,7 @@ struct PersonalizationView: View {
             Section {
                 choice("左右留白", key: Personal.marginKey, fallback: "standard",
                        options: [("narrow", "窄"), ("standard", "标准"), ("wide", "宽")])
-                Toggle("触感反馈", isOn: $hapticsEnabled).tint(Ink.seal)
+                Toggle("触感反馈", isOn: $hapticsEnabled.selectionFeedback()).tint(Ink.seal)
                 if hapticsEnabled {
                     Picker("出字震动", selection: $writingHaptics) {
                         Text("关").tag(0)
@@ -165,7 +183,7 @@ struct PersonalizationView: View {
         Picker(title, selection: Binding(get: {
             let raw = Personal.value(key)
             return options.contains { $0.0 == raw } ? raw : fallback
-        }, set: { Personal.set($0, for: key) })) {
+        }, set: { Personal.set($0, for: key) }).selectionFeedback()) {
             ForEach(options, id: \.0) { option in Text(option.1).tag(option.0) }
         }
     }
@@ -190,7 +208,10 @@ struct SwatchRow: View {
             HStack { Text(title); Spacer(); Text(currentTitle).foregroundStyle(Ink.ink3) }
             FlowRows(spacing: 12) {
                 ForEach(presets) { preset in
-                    Button { Personal.set(preset.id, for: key) } label: {
+                    Button {
+                        if selectedID != preset.id { Haptic.select() }
+                        Personal.set(preset.id, for: key)
+                    } label: {
                         Swatch(color: Color.adaptive(light: preset.light, dark: preset.dark), selected: selectedID == preset.id)
                     }
                     .buttonStyle(.pressFeedback)
@@ -223,10 +244,16 @@ struct BubbleSwatchRow: View {
                 Text(selected == "custom" ? "自选" : (selected == "accent" ? "强调色淡底" : "浅灰")).foregroundStyle(Ink.ink3)
             }
             HStack(spacing: Space.m) {
-                Button { Personal.set("grey", for: Personal.bubbleKey) } label: {
+                Button {
+                    if selected != "grey" { Haptic.select() }
+                    Personal.set("grey", for: Personal.bubbleKey)
+                } label: {
                     Swatch(color: Ink.raised, selected: selected == "grey")
                 }.buttonStyle(.pressFeedback).accessibilityLabel("你的气泡：浅灰")
-                Button { Personal.set("accent", for: Personal.bubbleKey) } label: {
+                Button {
+                    if selected != "accent" { Haptic.select() }
+                    Personal.set("accent", for: Personal.bubbleKey)
+                } label: {
                     Swatch(color: Ink.seal.opacity(0.14), selected: selected == "accent")
                 }.buttonStyle(.pressFeedback).accessibilityLabel("你的气泡：强调色淡底")
                 ColorPicker("", selection: Binding(get: {
@@ -257,6 +284,9 @@ private struct Swatch: View {
 @MainActor
 private struct PersonalPreview: View {
     @AppStorage("qingjian.reading.size") private var readingSize = 16.0
+    @AppStorage(FontLibrary.choiceKey) private var fontChoice = ""
+    @AppStorage(FontLibrary.revisionKey) private var fontRevision = 0
+    @Environment(\.accessibilityReduceMotion) private var reduced
     var body: some View {
         VStack(alignment: .leading, spacing: Personal.paragraphGap * 0.6) {
             HStack {
@@ -286,6 +316,9 @@ private struct PersonalPreview: View {
         .overlay(RoundedRectangle(cornerRadius: Radius.field, style: .continuous).stroke(Ink.line, lineWidth: SurfaceStyle.rule))
         .padding(.vertical, 6)
         .accessibilityElement(children: .combine)
+        .animation(reduced ? Motion.fade : Motion.snappy, value: readingSize)
+        .animation(Motion.fade, value: StyleAppearance.shared.revision)
+        .animation(Motion.fade, value: "\(fontChoice)-\(fontRevision)")
         .accessibilityLabel("个性化预览")
     }
 }

@@ -42,11 +42,7 @@ struct FeatureOverviewView: View {
             }
             if matchingSections.isEmpty {
                 Section {
-                    ContentUnavailableView {
-                        Label("没有找到相关功能", systemImage: "magnifyingglass")
-                    } description: {
-                        Text("试试「备份」「图片」「项目」等关键词。")
-                    }
+                    QuietEmptyState(text: "没有找到相关功能")
                 }
             }
             ForEach(matchingSections, id: \.title) { section in

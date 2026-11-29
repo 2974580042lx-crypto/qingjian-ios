@@ -114,7 +114,7 @@ struct OperationManualView: View {
             Toggle("", isOn: Binding(
                 get: { chapter.isEnabled },
                 set: { store.setManualChapterEnabled($0, id: chapter.id) }
-            ))
+            ).selectionFeedback())
             .labelsHidden()
             .tint(Ink.seal)
         }
@@ -183,12 +183,12 @@ struct OperationManualChapterEditor: View {
                     LabeledContent("章节标识 ID", value: id)
                         .font(TypeScale.caption)
                 }
-                Picker("适用范围", selection: $scope) {
+                Picker("适用范围", selection: $scope.selectionFeedback()) {
                     ForEach(OperationManualScope.allCases) { item in
                         Text(item.title).tag(item)
                     }
                 }
-                Toggle("启用此章节", isOn: $isEnabled).tint(Ink.seal)
+                Toggle("启用此章节", isOn: $isEnabled.selectionFeedback()).tint(Ink.seal)
             } header: {
                 Text("基本信息")
             } footer: {

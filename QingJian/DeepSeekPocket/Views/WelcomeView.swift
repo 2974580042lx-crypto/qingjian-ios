@@ -35,6 +35,7 @@ struct WelcomeView: View {
     var incognito = false
     var leaving = false
     var measure: (CGPoint) -> Void = { _ in }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { timeline in
@@ -51,17 +52,21 @@ struct WelcomeView: View {
                         .font(TypeScale.hero).foregroundStyle(Ink.ink)
                         .lineLimit(1).minimumScaleFactor(0.6)
                         .accessibilityIdentifier("time-greeting")
+                        .opacity(leaving ? 0 : 1)
+                        .offset(y: leaving && !reduceMotion ? -Motion.Flower.greetingLift : 0)
+                        .animation(reduceMotion ? Motion.fade : Motion.snappy, value: leaving)
                     if let projectName {
                         Text("在「\(projectName)」里" + (incognito ? " · 无痕，不进记忆" : ""))
                             .font(TypeScale.label).foregroundStyle(Ink.ink3)
+                            .opacity(leaving ? 0 : 1)
+                            .animation(Motion.fade, value: leaving)
                     } else if incognito {
                         Label("无痕，不进记忆", systemImage: "eye.slash")
                             .font(TypeScale.label).foregroundStyle(Ink.ink3)
+                            .opacity(leaving ? 0 : 1)
+                            .animation(Motion.fade, value: leaving)
                     }
                 }
-                .opacity(leaving ? 0 : 1)
-                .offset(y: leaving && !Motion.reduced ? -Motion.Flower.greetingLift : 0)
-                .animation(Motion.snappy, value: leaving)
             }
             .frame(maxWidth: .infinity)
         }

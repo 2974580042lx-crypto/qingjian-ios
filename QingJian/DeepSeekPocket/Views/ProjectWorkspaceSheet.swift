@@ -30,6 +30,7 @@ struct ProjectWorkspaceSheet: View {
     @State private var searchHits: [ProjectLibraryHit] = []
     @State private var importing = false
     @State private var importProgress = ""
+    @State private var importFeedback = FileImportFeedback()
     @State private var importNotice: String?
     @State private var importTask: Task<Void, Never>?
     @State private var previewingLibraryDoc: LibrarySectionPreview?
@@ -74,7 +75,7 @@ struct ProjectWorkspaceSheet: View {
         NavigationStack {
             VStack(spacing: 0) {
                 if project != nil {
-                    Picker("", selection: $activeTab) {
+                    Picker("", selection: $activeTab.selectionFeedback()) {
                         ForEach(WorkspaceTab.allCases) { tab in
                             Text(tab.rawValue).tag(tab)
                         }
@@ -155,6 +156,9 @@ struct ProjectWorkspaceSheet: View {
                 }
             }
             .onDisappear { importTask?.cancel() }
+            .onChange(of: projectID.map { store.isLocked($0) } ?? false) { _, locked in
+                if locked { importTask?.cancel() }
+            }
         }
         .tint(Ink.ink)
     }
@@ -171,7 +175,7 @@ struct ProjectWorkspaceSheet: View {
                             .foregroundStyle(Ink.ink2)
                             .frame(width: 52, height: 52)
                             .background(Ink.raised, in: Circle())
-                        Text("还没有生成的文件成果")
+                        QuietEmptyState(text: "还没有生成的文件成果")
                             .font(TypeScale.ui(15.5, weight: .medium))
                             .foregroundStyle(Ink.ink)
                         Text("聊天时只要让 Sermo 输出 Word（含真实圆圈页下注）、Excel 表格、排版 PDF、交互网页或 Markdown 稿件，都会自动归档在这里，并保留 v1 / v2 / v3 历史版本。")
@@ -302,11 +306,7 @@ struct ProjectWorkspaceSheet: View {
 
                     if importing {
                         HStack(spacing: 10) {
-                            ProgressView()
-                            Text(importProgress)
-                                .font(TypeScale.caption)
-                                .foregroundStyle(Ink.ink2)
-                                .lineLimit(2)
+                            ImportProgressLabel(text: importProgress, fraction: importFeedback.fraction)
                             Spacer()
                             Button("取消") { importTask?.cancel() }
                                 .font(TypeScale.caption)
@@ -314,9 +314,12 @@ struct ProjectWorkspaceSheet: View {
                     }
 
                     if let importNotice {
-                        Text(importNotice)
-                            .font(TypeScale.caption)
-                            .foregroundStyle(Ink.ink2)
+                        HStack(alignment: .top, spacing: Space.s) {
+                            if importFeedback.receipt == importNotice { CompletionTick().padding(.top, 2) }
+                            Text(importNotice)
+                                .font(TypeScale.caption)
+                                .foregroundStyle(Ink.ink2)
+                        }
                     }
                 } header: {
                     Text("百万字本地全文检索库（按需调阅，不占对话额度）")
@@ -473,6 +476,7 @@ struct ProjectWorkspaceSheet: View {
         ) { urls in
             guard !urls.isEmpty else { return }
             importing = true
+            importFeedback = FileImportFeedback()
             importTask = Task { @MainActor in
                 var okCount = 0
                 var messages: [String] = []
@@ -480,10 +484,14 @@ struct ProjectWorkspaceSheet: View {
                     importing = false
                     importProgress = ""
                     importTask = nil
+                    importFeedback.fraction = nil
                     importNotice = "已完成入库 \(okCount)/\(urls.count) 份。\n" + messages.joined(separator: "\n")
+                    importFeedback.receipt = okCount == urls.count && okCount > 0 && !Task.isCancelled ? importNotice : nil
                 }
                 for (index, url) in urls.enumerated() {
                     if Task.isCancelled { break }
+                    importFeedback.completed(index, of: urls.count)
+                    defer { if !Task.isCancelled { importFeedback.completed(index + 1, of: urls.count) } }
                     importProgress = "\(index + 1)/\(urls.count) · 正在解析并建立全文索引：\(url.lastPathComponent)"
                     do {
                         let result = try await store.importLibraryDocument(projectID: projectID, url: url)

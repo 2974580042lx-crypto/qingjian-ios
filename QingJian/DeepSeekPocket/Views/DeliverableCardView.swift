@@ -176,7 +176,7 @@ struct DeliverableDetailSheet: View {
                     ClaudeSheetCloseButton(label: "关闭") { dismiss() }
                 }
                 ToolbarItem(placement: .principal) {
-                    Picker("", selection: $viewMode) {
+                    Picker("", selection: $viewMode.selectionFeedback()) {
                         Text(isBinaryDocument ? "文档预览" : "阅读").tag(PreviewMode.preview)
                         Text(activeItem.format == .html ? "源码" : "文字版").tag(PreviewMode.text)
                     }
@@ -282,7 +282,7 @@ struct DeliverableDetailSheet: View {
                         .ignoresSafeArea(edges: .bottom)
                 } else if !previewReady {
                     VStack(spacing: 10) {
-                        ProgressView()
+                        LoadingPlaceholder().frame(width: 140, height: 8)
                         Text("正在准备文档预览…")
                             .font(TypeScale.caption)
                             .foregroundStyle(Ink.ink3)

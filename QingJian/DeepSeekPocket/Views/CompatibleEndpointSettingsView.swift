@@ -16,7 +16,7 @@ struct CompatibleEndpointSettingsView: View {
         Form {
             Group {
             Section {
-                Picker("服务预设", selection: $selectedPreset) {
+                Picker("服务预设", selection: $selectedPreset.selectionFeedback()) {
                     ForEach(CompatiblePresetID.allCases) { preset in
                         Text(preset.title).tag(preset)
                     }
@@ -44,7 +44,7 @@ struct CompatibleEndpointSettingsView: View {
                 Toggle("允许调用工具（云盘 / GitHub / 联网）", isOn: Binding(
                     get: { compatible.configuration.allowsTools },
                     set: { compatible.setToolsEnabled($0) }
-                ))
+                ).selectionFeedback())
             }
 
             Section {

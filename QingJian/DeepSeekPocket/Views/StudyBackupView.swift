@@ -10,7 +10,7 @@ struct StudyCloudBackupSection: View {
 
     @ViewBuilder private var pickerContent: some View {
         Section {
-            Toggle("自动备份学习项目到 Drive", isOn: Binding(get: { cloud.state.enabled }, set: cloud.setEnabled)).tint(Ink.seal)
+            Toggle("自动备份学习项目到 Drive", isOn: Binding(get: { cloud.state.enabled }, set: cloud.setEnabled).selectionFeedback()).tint(Ink.seal)
             LabeledContent("Google账号", value: store.drive.accountLabel)
             Text(cloud.status).font(TypeScale.caption).foregroundStyle(Ink.ink3)
             if let capacity = cloud.imageCapacity {

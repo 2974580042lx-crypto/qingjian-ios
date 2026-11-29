@@ -6,8 +6,11 @@ import SwiftUI
 @MainActor
 struct ProjectMemoryEntriesView: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.accessibilityReduceMotion) private var reduced
     let projectID: UUID
     @State private var editing: ProjectMemoryEditTarget?
+    @State private var highlighted: UUID?
+    @State private var readyToHighlight = false
 
     private var project: ChatProject? { store.project(projectID) }
     private var items: [ProjectMemoryItem] { project?.currentMemoryItems ?? [] }
@@ -107,12 +110,12 @@ struct ProjectMemoryEntriesView: View {
                             updated.autoMemory = value
                             _ = store.updateProject(updated)
                         }
-                    ))
+                    ).selectionFeedback())
                     .tint(Ink.seal)
                     Toggle("私人的事也记", isOn: Binding(
                         get: { proj.remembersPrivate },
                         set: { store.setMemoryKeepsPrivate($0, in: projectID) }
-                    ))
+                    ).selectionFeedback())
                     .tint(Ink.seal)
                     NavigationLink("以文本方式编辑") { ProjectMemoryView(projectID: projectID) }
                     if let legacy = proj.memoryLegacyText, !legacy.isEmpty {
@@ -138,7 +141,22 @@ struct ProjectMemoryEntriesView: View {
             }
         }
         .claudeGroupedListStyle()
-        .onAppear { store.ensureMemoryEntries(projectID) }
+        .animation(Motion.list.motionSafe, value: items.map(\.id))
+        .onChange(of: items.map(\.id)) { before, after in
+            guard readyToHighlight else { return }
+            let known = Set(before)
+            if let id = after.first(where: { !known.contains($0) }) { highlighted = id }
+        }
+        .task(id: highlighted) {
+            guard highlighted != nil else { return }
+            try? await Task.sleep(for: Motion.Project.markHold)
+            guard !Task.isCancelled else { return }
+            withAnimation(Motion.fade) { highlighted = nil }
+        }
+        .onAppear {
+            store.ensureMemoryEntries(projectID)
+            DispatchQueue.main.async { readyToHighlight = true }
+        }
         .sheet(item: $editing) { target in
             ProjectMemoryItemEditor(projectID: projectID, item: target.item).environmentObject(store)
         }
@@ -173,6 +191,13 @@ struct ProjectMemoryEntriesView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.pressFeedback)
+        .listRowBackground(
+            ZStack {
+                Ink.card
+                if highlighted == item.id { Ink.seal.opacity(Motion.Project.highlight) }
+            }
+        )
+        .transition(reduced ? .opacity : .offset(y: -Motion.Project.entryOffset).combined(with: .opacity))
         .swipeActions(edge: .trailing) {
             Button("删除", role: .destructive) { store.changeMemory([.delete(id: item.id)], in: projectID) }
         }
@@ -222,8 +247,8 @@ struct ProjectMemoryItemEditor: View {
                 }
                 .claudeCardRow()
                 Section {
-                    Toggle("置顶（每次都带上）", isOn: $pinned).tint(Ink.seal)
-                    Toggle("有截止日期", isOn: $hasEnd).tint(Ink.seal)
+                    Toggle("置顶（每次都带上）", isOn: $pinned.selectionFeedback()).tint(Ink.seal)
+                    Toggle("有截止日期", isOn: $hasEnd.selectionFeedback()).tint(Ink.seal)
                     if hasEnd {
                         DatePicker("用到这天为止", selection: $lastDay, displayedComponents: .date)
                     }

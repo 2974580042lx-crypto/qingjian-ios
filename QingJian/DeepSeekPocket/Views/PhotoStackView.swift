@@ -219,7 +219,10 @@ private struct PhotoStackPanOverlay: UIViewRepresentable {
                 return true
             }
             let velocity = pan.velocity(in: view)
-            return abs(velocity.x) > abs(velocity.y) * 1.35
+            let translation = pan.translation(in: view)
+            let travel = max(abs(translation.x), abs(translation.y))
+            let direction = travel >= Motion.Drawer.directionTravel ? translation : velocity
+            return abs(direction.x) > abs(direction.y) * 1.35
         }
 
         func gestureRecognizer(
@@ -313,6 +316,7 @@ struct PhotoGallerySheet: View {
                         .frame(width: 40, height: 40)
                         .background(Color.white.opacity(0.16), in: Circle())
                 }
+                .buttonStyle(.pressFeedback)
                 .accessibilityLabel("关闭图片查看")
 
                 Spacer()
@@ -337,6 +341,7 @@ struct PhotoGallerySheet: View {
                         .frame(width: 40, height: 40)
                         .background(Color.white.opacity(0.16), in: Circle())
                 }
+                .buttonStyle(.pressFeedback)
                 .accessibilityLabel("保存或分享图片")
             }
             .padding(.horizontal, Space.l)
@@ -504,7 +509,8 @@ private struct ChatThumbnail: View {
     }
     var body: some View {
         ZStack {
-            SurfaceStyle.block
+            if image == nil && !loaded { LoadingPlaceholder() }
+            else { SurfaceStyle.block }
             if let image {
                 Image(uiImage: image).resizable().scaledToFill()
                     .transition(reduced ? .opacity : .modifier(active: LoadingPhotoEffect(visible: false), identity: LoadingPhotoEffect(visible: true)))
