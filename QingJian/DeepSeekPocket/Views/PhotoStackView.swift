@@ -20,7 +20,7 @@ struct PhotoStackView: View {
     @Namespace private var galleryZoom
     @State private var topIndex = 0
     @State private var dragOffsetX: CGFloat = 0
-    @State private var isCycling = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var gallerySelection: PhotoGallerySelection?
 
     private struct LayerGeometry {
@@ -46,7 +46,8 @@ struct PhotoStackView: View {
 
     var body: some View {
         Group {
-            if names.count <= 1, let first = names.first {
+            if names.isEmpty { EmptyView() }
+            else if names.count == 1, let first = names.first {
                 Button {
                     Haptic.tap()
                     gallerySelection = PhotoGallerySelection(index: 0)
@@ -86,11 +87,12 @@ struct PhotoStackView: View {
         let safeTop = ((topIndex % total) + total) % total
         let visibleCount = min(total, 4)
         let radius: CGFloat = 18
+        let dragOffsetX = reduced ? CGFloat.zero : self.dragOffsetX
         let dragProgress = min(1.0, abs(dragOffsetX) / 110.0)
 
         return ZStack {
-            ForEach((0..<visibleCount).reversed(), id: \.self) { layer in
-                let photoIdx = (safeTop + layer) % total
+            ForEach((0..<visibleCount).map { (safeTop + $0) % total }.reversed(), id: \.self) { photoIdx in
+                let layer = (photoIdx - safeTop + total) % total
                 let name = names[photoIdx]
                 let base = restGeometry(for: layer, total: visibleCount)
 
@@ -109,7 +111,7 @@ struct PhotoStackView: View {
                 let scale: CGFloat = isFront
                     ? max(0.92, 1.0 - abs(dragOffsetX) / 1400.0)
                     : (isSecond ? base.scale + (1.0 - base.scale) * dragProgress : base.scale)
-                let opacity: Double = (isFront && isCycling) ? max(0.15, 1.0 - Double(abs(dragOffsetX)) / 180.0) : 1.0
+                let opacity: Double = isFront ? max(0.65, 1 - Double(abs(dragOffsetX)) / 420) : 1
 
                 thumbnailImage(named: name)
                     .frame(width: 164, height: 164)
@@ -148,39 +150,18 @@ struct PhotoStackView: View {
         .overlay {
             PhotoStackPanOverlay(
                 onChanged: { dx in
-                    guard !isCycling else { return }
-                    dragOffsetX = max(-185, min(185, dx))
+                    self.dragOffsetX = max(-185, min(185, dx))
                 },
                 onEnded: { dx, vx in
-                    guard !isCycling else { return }
-                    let shouldFlip = abs(dx) > 48 || abs(vx) > 340
-                    guard shouldFlip else {
-                        withAnimation(.spring(response: 0.30, dampingFraction: 0.80)) {
-                            dragOffsetX = 0
-                        }
-                        return
+                    let flip = abs(dx) > Motion.Photo.flipDistance || abs(vx) > Motion.Photo.flipVelocity
+                    withAnimation(reduced ? Motion.fade : Motion.list) {
+                        if flip { topIndex = (safeTop + 1) % total }
+                        self.dragOffsetX = 0
                     }
-                    Haptic.tap()
-                    isCycling = true
-                    let direction: CGFloat = (abs(vx) > 250 ? vx : dx) >= 0 ? 1 : -1
-                    withAnimation(.easeOut(duration: 0.13)) {
-                        dragOffsetX = direction * 155
-                    }
-                    Task { @MainActor in
-                        try? await Task.sleep(nanoseconds: 135_000_000)
-                        topIndex = (safeTop + 1) % total
-                        isCycling = false
-                        dragOffsetX = -direction * 14
-                        withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
-                            dragOffsetX = 0
-                        }
-                    }
+                    if flip { Haptic.select() }
                 },
                 onCancelled: {
-                    isCycling = false
-                    withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
-                        dragOffsetX = 0
-                    }
+                    withAnimation(reduced ? Motion.fade : Motion.snappy) { self.dragOffsetX = 0 }
                 },
                 onTap: {
                     Haptic.tap()
@@ -190,18 +171,8 @@ struct PhotoStackView: View {
         }
     }
 
-    @ViewBuilder
     private func thumbnailImage(named name: String) -> some View {
-        if let image = ImageStore.thumbnail(named: name) {
-            Image(uiImage: image)
-                .resizable()
-                .scaledToFill()
-                .accessibilityLabel("附带的图片")
-        } else {
-            Ink.raised
-                .overlay(Image(systemName: "photo").foregroundStyle(Ink.ink3))
-                .accessibilityLabel("图片文件已不在这台手机上")
-        }
+        ChatThumbnail(name: name).id(name)
     }
 }
 
@@ -392,13 +363,16 @@ struct PhotoGallerySheet: View {
 private struct ZoomablePhotoPage: View {
     let name: String
     @State private var fullImage: UIImage?
+    @State private var finishedLoading = false
 
     var body: some View {
-        let displayImage = fullImage ?? ImageStore.thumbnail(named: name)
+        let displayImage = fullImage ?? ImageStore.cachedThumbnail(named: name)
         Group {
             if let displayImage {
                 NativeZoomableScrollImage(image: displayImage)
                     .ignoresSafeArea()
+            } else if !finishedLoading {
+                SurfaceStyle.block
             } else {
                 VStack(spacing: 10) {
                     Image(systemName: "photo")
@@ -416,9 +390,9 @@ private struct ZoomablePhotoPage: View {
                 guard let data = ImageStore.jpegData(named: name) else { return UIImage?.none }
                 return UIImage(data: data)
             }.value
-            if let loaded {
-                fullImage = loaded
-            }
+            guard !Task.isCancelled else { return }
+            fullImage = loaded
+            finishedLoading = true
         }
     }
 }
@@ -457,7 +431,6 @@ private struct NativeZoomableScrollImage: UIViewRepresentable {
     func updateUIView(_ scroll: ZoomContainerScrollView, context: Context) {
         if scroll.imageView?.image !== image {
             scroll.imageView?.image = image
-            scroll.setZoomScale(1.0, animated: false)
             scroll.setNeedsLayout()
         }
     }
@@ -517,5 +490,41 @@ private struct NativeZoomableScrollImage: UIViewRepresentable {
                 scroll.zoom(to: rect, animated: true)
             }
         }
+    }
+}
+
+private struct ChatThumbnail: View {
+    let name: String
+    @State private var image: UIImage?
+    @State private var loaded = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    init(name: String) {
+        self.name = name
+        _image = State(initialValue: ImageStore.cachedThumbnail(named: name))
+    }
+    var body: some View {
+        ZStack {
+            SurfaceStyle.block
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+                    .transition(reduced ? .opacity : .modifier(active: LoadingPhotoEffect(visible: false), identity: LoadingPhotoEffect(visible: true)))
+            } else if loaded {
+                Image(systemName: "photo").foregroundStyle(Ink.ink3)
+            }
+        }
+        .accessibilityLabel(image != nil ? "附带的图片" : (loaded ? "图片文件已不在这台手机上" : "正在读取图片"))
+        .task(id: name) {
+            guard image == nil else { return }
+            let result = await Task.detached(priority: .userInitiated) { ImageStore.thumbnail(named: name) }.value
+            guard !Task.isCancelled else { return }
+            withAnimation(reduced ? Motion.fade : Motion.snappy) { image = result; loaded = true }
+        }
+    }
+}
+
+private struct LoadingPhotoEffect: ViewModifier {
+    let visible: Bool
+    func body(content: Content) -> some View {
+        content.blur(radius: visible ? 0 : Motion.Photo.blur).opacity(visible ? 1 : 0)
     }
 }

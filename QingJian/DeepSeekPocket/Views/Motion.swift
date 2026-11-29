@@ -30,6 +30,31 @@ enum Motion {
         static let control: CGFloat = 0.97, glyph: CGFloat = 0.90, glass: CGFloat = 0.92
         static let opacity = 0.78
     }
+    enum Message {
+        static let previewScale: CGFloat = 1.02, retryBlur: CGFloat = 4, retryLift: CGFloat = 8
+        static let previewWidth: CGFloat = 280, actionLift: CGFloat = 4, tableEdge: CGFloat = 12
+        static let retry = Animation.spring(response: 0.35, dampingFraction: 0.92)
+        static let highlight = 0.08
+        static let highlightHold: Duration = .milliseconds(800)
+        static let highlightOut = Animation.spring(response: 0.40, dampingFraction: 1)
+        static let copiedHold: Duration = .milliseconds(1500)
+    }
+    enum Composer {
+        static let sendSettlement: TimeInterval = 1.5
+        static let attachmentScale: CGFloat = 0.70, noticeUp: CGFloat = 8, noticeDown: CGFloat = 6
+    }
+    enum Timestamp {
+        static let start: CGFloat = 4, reveal: CGFloat = 34, limit: CGFloat = 68
+    }
+    enum Photo {
+        static let blur: CGFloat = 8, flipDistance: CGFloat = 48, flipVelocity: CGFloat = 340
+    }
+    enum Voice {
+        static let bars = 6
+        static let width: CGFloat = 2, gap: CGFloat = 3, base: CGFloat = 3, peak: CGFloat = 18
+        static let interval = 1.0 / 15
+        static let level = Animation.spring(response: 0.16, dampingFraction: 1)
+    }
     enum Flower {
         static let welcome: CGFloat = 30, working: CGFloat = 14, arc: CGFloat = 10, greetingLift: CGFloat = 12
         static let handoff = Animation.spring(response: 0.55, dampingFraction: 0.84)
@@ -143,10 +168,10 @@ extension AnyTransition {
     @MainActor static var barRise: AnyTransition {
         guard !Motion.reduced else { return .opacity }
         return .asymmetric(
-            insertion: .modifier(active: RiseModifier(progress: 0, distance: 14, scale: 0.97, anchor: .bottom),
-                                 identity: RiseModifier(progress: 1, distance: 14, scale: 0.97, anchor: .bottom)),
-            removal: .modifier(active: RiseModifier(progress: 0, distance: 8, scale: 0.98, anchor: .bottom),
-                               identity: RiseModifier(progress: 1, distance: 8, scale: 0.98, anchor: .bottom)))
+            insertion: .modifier(active: RiseModifier(progress: 0, distance: Motion.Composer.noticeUp, scale: 1, anchor: .bottom),
+                                 identity: RiseModifier(progress: 1, distance: Motion.Composer.noticeUp, scale: 1, anchor: .bottom)),
+            removal: .modifier(active: RiseModifier(progress: 0, distance: Motion.Composer.noticeDown, scale: 1, anchor: .bottom),
+                               identity: RiseModifier(progress: 1, distance: Motion.Composer.noticeDown, scale: 1, anchor: .bottom)))
     }
 }
 
@@ -178,7 +203,7 @@ struct ArriveModifier: ViewModifier {
         still.disablesAnimations = true
         withTransaction(still) { started = true; shown = false }
         // Read now, while the view is being updated; the closure below runs after.
-        let animation = reduceMotion ? Motion.fade : Motion.lively.delay(delay)
+        let animation = reduceMotion ? Motion.fade : Motion.snappy.delay(delay)
         let reveal = $shown
         // Next turn of the run loop, so the hidden state is drawn before it animates away.
         DispatchQueue.main.async {
@@ -370,5 +395,40 @@ struct StepChangeFeedback: ViewModifier {
                     withAnimation(Motion.Work.failure) { phase += 1 }
                 }
             }
+    }
+}
+
+private struct RetryExit: ViewModifier {
+    let visible: Bool
+    func body(content: Content) -> some View {
+        content.opacity(visible ? 1 : 0).blur(radius: visible ? 0 : Motion.Message.retryBlur)
+            .offset(y: visible ? 0 : -Motion.Message.retryLift)
+    }
+}
+
+extension AnyTransition {
+    @MainActor static var answerRow: AnyTransition {
+        Motion.reduced ? .opacity : .asymmetric(insertion: .rise, removal: .modifier(active: RetryExit(visible: false), identity: RetryExit(visible: true)))
+    }
+    @MainActor static var attachment: AnyTransition {
+        Motion.reduced ? .opacity : .scale(scale: Motion.Composer.attachmentScale).combined(with: .opacity)
+    }
+}
+
+struct MessageHitHighlight: View {
+    @State private var visible = false
+    @State private var onScreen = false
+    var body: some View {
+        RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+            .fill(Ink.seal.opacity(visible ? Motion.Message.highlight : 0))
+            .onScrollVisibilityChange(threshold: 0.01) { onScreen = $0 }
+            .task(id: onScreen) {
+                guard onScreen else { return }
+                withAnimation(Motion.fade) { visible = true }
+                try? await Task.sleep(for: Motion.Message.highlightHold)
+                guard !Task.isCancelled else { return }
+                withAnimation(Motion.Message.highlightOut) { visible = false }
+            }
+            .allowsHitTesting(false).accessibilityHidden(true)
     }
 }

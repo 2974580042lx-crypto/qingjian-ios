@@ -10,7 +10,8 @@ struct KeyboardChatLayout<Transcript: View, Composer: View>: UIViewControllerRep
     let threadID: UUID?
     let switchDirection: (UUID, UUID) -> CGFloat?
     let layoutSignature: Int
-    let onBottomObstructionChange: (CGFloat) -> Void
+    let onScrollLayout: (UIScrollView) -> Void
+    let onBottomObstructionChange: (CGFloat, CGFloat) -> Void
     let transcript: Transcript
     let composer: Composer
 
@@ -18,10 +19,12 @@ struct KeyboardChatLayout<Transcript: View, Composer: View>: UIViewControllerRep
         threadID: UUID? = nil,
         switchDirection: @escaping (UUID, UUID) -> CGFloat? = { _, _ in nil },
         layoutSignature: Int = 0,
-        onBottomObstructionChange: @escaping (CGFloat) -> Void = { _ in },
+        onScrollLayout: @escaping (UIScrollView) -> Void = { _ in },
+        onBottomObstructionChange: @escaping (CGFloat, CGFloat) -> Void = { _, _ in },
         @ViewBuilder transcript: () -> Transcript,
         @ViewBuilder composer: () -> Composer
     ) {
+        self.onScrollLayout = onScrollLayout
         self.threadID = threadID
         self.switchDirection = switchDirection
         self.layoutSignature = layoutSignature
@@ -40,6 +43,7 @@ struct KeyboardChatLayout<Transcript: View, Composer: View>: UIViewControllerRep
     }
 
     func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.onScrollLayout = onScrollLayout
         controller.onBottomObstructionChange = onBottomObstructionChange
         if controller.renderedThread != threadID {
             let direction = controller.renderedThread.flatMap { old in threadID.flatMap { switchDirection(old, $0) } }
@@ -70,7 +74,8 @@ struct KeyboardChatLayout<Transcript: View, Composer: View>: UIViewControllerRep
     final class Controller: UIViewController {
         let transcriptHost: UIHostingController<Transcript>
         let composerHost: UIHostingController<Composer>
-        var onBottomObstructionChange: (CGFloat) -> Void
+        var onScrollLayout: (UIScrollView) -> Void = { _ in }
+        var onBottomObstructionChange: (CGFloat, CGFloat) -> Void
         fileprivate var lastLayoutSignature: Int
         fileprivate var lastMeasuredWidth: CGFloat = -1
         fileprivate var lastComposerFitHeight: CGFloat = -1
@@ -78,11 +83,12 @@ struct KeyboardChatLayout<Transcript: View, Composer: View>: UIViewControllerRep
         private var outgoing: UIView?
         private var swapAnimator: UIViewPropertyAnimator?
         private var lastReportedObstruction: CGFloat = -1
+        private var lastCoveredHeight: CGFloat = -1
         private var composerBottom: NSLayoutConstraint!
 
         init(
             layoutSignature: Int,
-            onBottomObstructionChange: @escaping (CGFloat) -> Void,
+            onBottomObstructionChange: @escaping (CGFloat, CGFloat) -> Void,
             transcript: Transcript,
             composer: Composer
         ) {
@@ -174,9 +180,13 @@ struct KeyboardChatLayout<Transcript: View, Composer: View>: UIViewControllerRep
         }
 
         private weak var transcriptScroll: UIScrollView?
+        private var sizeObservation: NSKeyValueObservation?
         private func configureTranscriptScroll() {
             if transcriptScroll == nil || transcriptScroll?.window == nil {
                 transcriptScroll = firstScrollView(in: transcriptHost.view)
+                sizeObservation = transcriptScroll?.observe(\.contentSize, options: [.new]) { [weak self] _, _ in
+                    Task { @MainActor [weak self] in self?.viewIfLoaded?.setNeedsLayout() }
+                }
             }
             guard let scroll = transcriptScroll else { return }
             scroll.contentInsetAdjustmentBehavior = .never
@@ -221,10 +231,22 @@ struct KeyboardChatLayout<Transcript: View, Composer: View>: UIViewControllerRep
             if view.bounds.height > 0 {
                 let guideTop = view.keyboardLayoutGuide.layoutFrame.minY - correction
                 let obstructed = max(0, view.bounds.height - guideTop)
-                if abs(obstructed - lastReportedObstruction) > 0.5 {
+                // SwiftUI may restore contentInset after an Auto Layout pass. Reserve the
+                // measured height in the document itself so its last row is always reachable.
+                let covered = max(obstructed + composerHost.view.bounds.height,
+                                  view.bounds.maxY - composerHost.view.frame.minY)
+                if let scroll = transcriptScroll {
+                    let clearance = covered + Space.m
+                    if abs(scroll.verticalScrollIndicatorInsets.bottom - clearance) > 0.5 {
+                        scroll.verticalScrollIndicatorInsets.bottom = clearance
+                    }
+                    onScrollLayout(scroll)
+                }
+                if abs(obstructed - lastReportedObstruction) > 0.5 || abs(covered - lastCoveredHeight) > 0.5 {
                     lastReportedObstruction = obstructed
+                    lastCoveredHeight = covered
                     let callback = onBottomObstructionChange
-                    DispatchQueue.main.async { callback(obstructed) }
+                    DispatchQueue.main.async { callback(obstructed, covered) }
                 }
             }
         }

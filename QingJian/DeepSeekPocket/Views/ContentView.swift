@@ -267,6 +267,30 @@ private struct ComposerObserverScope<Content: View>: View {
 @MainActor
 private final class TranscriptScrollBox {
     var proxy: ScrollViewProxy?
+    private weak var nativeScroll: UIScrollView?
+    private var sendLandingUntil: TimeInterval = 0
+
+    func requestLanding() {
+        sendLandingUntil = ProcessInfo.processInfo.systemUptime + Motion.Composer.sendSettlement
+    }
+    func endSendLanding() { sendLandingUntil = 0 }
+    func didLayout(_ scroll: UIScrollView) {
+        nativeScroll = scroll
+        guard ProcessInfo.processInfo.systemUptime < sendLandingUntil, follows,
+              touch == nil, !scroll.isTracking, !scroll.isDragging, !sidebarOpen else { return }
+        scrollNativeToBottom(scroll, animation: nil)
+    }
+    private func scrollNativeToBottom(_ scroll: UIScrollView, animation: Animation?) {
+        guard scroll.bounds.height > 0, scroll.contentSize.height > 0 else { return }
+        let inset = scroll.adjustedContentInset
+        let y = max(-inset.top, scroll.contentSize.height - scroll.bounds.height + inset.bottom)
+        let travel = abs(scroll.contentOffset.y - y)
+        guard y.isFinite && travel > 0.5 else { return }
+        let target = CGPoint(x: scroll.contentOffset.x, y: y)
+        if let animation, !Motion.reduced, travel < scroll.bounds.height {
+            UIView.animate(animation) { scroll.setContentOffset(target, animated: false) }
+        } else { scroll.setContentOffset(target, animated: false) }
+    }
     /// Following the end of the conversation.
     var follows = true
     /// The page as last measured.
@@ -290,6 +314,10 @@ private final class TranscriptScrollBox {
 
     /// Down to the end: a short glide when it is near, a jump when it is more than a screen.
     func glideToBottom() {
+        if let scroll = nativeScroll, scroll.window != nil {
+            scrollNativeToBottom(scroll, animation: Motion.follow)
+            return
+        }
         guard let proxy else { return }
         let travel = abs(geometry.distance)
         guard travel > 0.5 else { return }
@@ -300,8 +328,13 @@ private final class TranscriptScrollBox {
         }
     }
     func scrollToBottom(animated: Bool = false, with animation: Animation = Motion.snappy) {
+        if let scroll = nativeScroll, scroll.window != nil {
+            scrollNativeToBottom(scroll, animation: animated ? animation : nil)
+            return
+        }
         guard let proxy else { return }
-        if animated && !Motion.reduced {
+        let near = abs(geometry.distance) <= max(1, geometry.visibleHeight) * 1.2
+        if animated && near && !Motion.reduced {
             withAnimation(animation) {
                 proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
             }
@@ -400,6 +433,8 @@ struct ChatScreen: View {
     @State private var photoLoadTask: Task<Void, Never>?
     @State private var imagesByThread: [UUID: [PendingImage]] = [:]
     @State private var documentsByThread: [UUID: [PendingDocument]] = [:]
+    @Namespace private var pendingDocZoom
+    @State private var pendingDocSource: UUID?
     @State private var previewingDocument: DocumentPreviewTarget?
     @State private var attachmentReport: String?
     @State private var showAddToChatSheet = false
@@ -444,6 +479,7 @@ struct ChatScreen: View {
     @State private var messageBrowser: ChatMessageBrowserRequest?
     @State private var messageBrowserVisible = false
     @State private var pendingMessageJump: ChatMessageJump?
+    @State private var messageHighlight: UUID?
     @State private var focusedMessageID: UUID?
     @State private var quotingMessage: QuotedMessage?
     private var isEmptyPage: Bool { store.activeThread?.messages.isEmpty != false }
@@ -480,6 +516,7 @@ struct ChatScreen: View {
         }
         guard sent else { return false }
         lastSendAt = Date()
+        scrollBox.requestLanding()
         Haptic.send()
         if first, let reply = store.activeThread?.messages.last, reply.role == .assistant, reply.state == .streaming {
             flowerReplyID = reply.id
@@ -518,8 +555,6 @@ struct ChatScreen: View {
                     // Turns a full circle each time, so you feel it fetch the next one.
                     Image(systemName: "arrow.triangle.2.circlepath")
                         .font(.system(size: SymbolSize.inline, weight: .regular))
-                        .rotationEffect(.degrees(Double(suggestionIndex) * 180))
-                        .animation(Motion.lively.motionSafe, value: suggestionIndex)
                         .foregroundStyle(Ink.ink2)
                         .frame(width: 32, height: 32)
                         .background(Ink.card, in: Circle())
@@ -530,7 +565,7 @@ struct ChatScreen: View {
                 .accessibilityLabel("换一条猜你想说")
             }
             .padding(.horizontal, 6)
-            .transition(.pop)
+            .transition(.barRise)
         }
     }
     @State private var scrollBox = TranscriptScrollBox()
@@ -551,6 +586,8 @@ struct ChatScreen: View {
     // the store off-main-thread after a brief pause; `composerHeightBucket` only changes when
     // line count / empty / slash state changes so `KeyboardChatLayout` avoids per-key measurements.
     @State private var draftModel = ComposerDraftModel()
+    @State private var coveredViewportHeight: CGFloat = 0
+    @State private var fieldHeight: CGFloat?
     @State private var composerHeightBucket = 0
     @State private var draftThreadID: UUID?
     @State private var lastPushedDraft = ""
@@ -559,9 +596,7 @@ struct ChatScreen: View {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let nonEmpty = trimmed.isEmpty ? 0 : 1
         let slash = (trimmed.hasPrefix("/") || trimmed.hasPrefix("／")) ? 1 : 0
-        let explicitLines = text.reduce(1) { $0 + ($1 == "\n" ? 1 : 0) }
-        let wrappedEst = min(5, max(explicitLines, (text.count / 24) + 1))
-        return (nonEmpty * 100) + (slash * 10) + wrappedEst
+        return nonEmpty * 2 + slash
     }
     private var localDraft: String {
         get { draftModel.text }
@@ -669,6 +704,7 @@ struct ChatScreen: View {
     private var composerLayoutSignature: Int {
         var hasher = Hasher()
         hasher.combine(composerHeightBucket)
+        hasher.combine(fieldHeight)
         hasher.combine(store.pendingShareIntake?.id)
         hasher.combine(store.unifiedRestorePreview?.id)
         hasher.combine(store.errorMessage)
@@ -735,9 +771,11 @@ struct ChatScreen: View {
                             }
                             messageRows
                             Color.clear.frame(height: 1).id("chat-bottom-anchor")
+                                .accessibilityHidden(true)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, Personal.margin).padding(.top, 10).padding(.bottom, 18)
+                        .padding(.horizontal, Personal.margin).padding(.top, 10)
+                        .padding(.bottom, max(coveredViewportHeight, bottomClearance) + Space.l)
                     }
                     .accessibilityIdentifier("chat-scroll")
                     // Native iOS 26 soft edge blur at both top and bottom so text gently dissolves
@@ -774,8 +812,6 @@ struct ChatScreen: View {
                     }
                     .contentMargins(.top, topChrome, for: .scrollContent)
                     .contentMargins(.top, topChrome, for: .scrollIndicators)
-                    .contentMargins(.bottom, bottomClearance + 14, for: .scrollContent)
-                    .contentMargins(.bottom, bottomClearance + 14, for: .scrollIndicators)
                     .scrollDismissesKeyboard(.interactively)
                     .onAppear { transcriptAppeared() }
                     .onScrollGeometryChange(for: TranscriptGeometry.self) { g in
@@ -798,7 +834,7 @@ struct ChatScreen: View {
                         scrollBox.scrollToBottom(animated: justSent, with: Motion.lively)
                     }
                     .onChange(of: store.activeThread?.messages.last?.replySuggestions) { _, _ in
-                        if shouldFollowOutput { scrollBox.scrollToBottom() }
+                        if shouldFollowOutput { scrollBox.requestLanding(); scrollBox.scrollToBottom() }
                     }
                 }
             }
@@ -841,11 +877,17 @@ struct ChatScreen: View {
             switchDirection: { old, new in
                 guard let previous = store.threads.first(where: { $0.id == old }), !store.isHidden(previous),
                       let next = store.threads.first(where: { $0.id == new }), !store.isHidden(next),
-                      !ConversationHistory.memberIDs(for: new, in: store.threads).contains(old) else { return nil }
+                      !store.isGenerating(in: new) || next.parentThreadID != old else { return nil }
+                let family = store.conversationVersions(for: new)
+                if let from = family.firstIndex(where: { $0.id == old }), let to = family.firstIndex(where: { $0.id == new }) {
+                    return to >= from ? 1 : -1
+                }
                 return 1
             },
             layoutSignature: composerLayoutSignature,
-            onBottomObstructionChange: { obstructed in
+            onScrollLayout: { scrollBox.didLayout($0) },
+            onBottomObstructionChange: { obstructed, covered in
+                if abs(coveredViewportHeight - covered) > 0.5 { coveredViewportHeight = covered }
                 if abs(bottomObstruction - obstructed) > 0.5 {
                     bottomObstruction = obstructed
                 }
@@ -1030,6 +1072,7 @@ struct ChatScreen: View {
     private func activeChatChanged(from oldID: UUID?, to newID: UUID?) {
         flowerReplyID = nil
         acceptedApproval = nil
+        scrollBox.endSendLanding()
         // Typing still waiting belongs to the chat you were in.
         draftPushTask?.cancel(); draftPushTask = nil
         if let old = draftThreadID, old != newID, store.draft(of: old) != localDraft { store.setDraft(localDraft, threadID: old) }
@@ -1064,11 +1107,14 @@ struct ChatScreen: View {
                 prepareMessageJump(messageID, in: request.threadID)
             }.environmentObject(store)
         }
-        .sheet(item: $editedMessage, onDismiss: finishMessageEditing) { message in EditMessageView(message: message) }
     }
 
     private var transcriptWithPreviews: some View {
         transcript
+        .sheet(item: $editedMessage, onDismiss: finishMessageEditing) { message in
+            EditMessageView(message: message).environmentObject(store)
+                .zoomDestination(ChatZoomSource.edit(message.id), in: zoomSpace)
+        }
         .sheet(item: $thinkingTarget) { target in
             ThinkingSheet(target: target).environmentObject(store)
                 .zoomDestination(ChatZoomSource.thinking(target.messageID), in: zoomSpace)
@@ -1231,18 +1277,14 @@ struct ChatScreen: View {
                 }
                 // Equatable: only the message that changed redraws while an answer streams.
                 messageRow(message, threadID: threadID, isLast: message.id == lastID)
-                    .overlay(alignment: .leading) {
-                        if focusedMessageID == message.id {
-                            RoundedRectangle(cornerRadius: 2).fill(Ink.seal.opacity(0.7)).frame(width: 3).padding(.leading, -10)
-                                .allowsHitTesting(false).accessibilityHidden(true)
-                                .transition(.opacity)
-                        }
+                    .background {
+                        if messageHighlight == message.id { MessageHitHighlight() }
                     }
             }
             .id(message.id)
             // Sent inside an animation: yours comes up out of the composer, the answer's
             // first line rises in under it.
-            .transition(flowerReplyID != nil || reduceMotion ? .opacity : (message.role == .user ? .sent : .rise))
+            .transition(flowerReplyID != nil || reduceMotion ? .opacity : (message.role == .user ? .sent : .answerRow))
         }
     }
 
@@ -1257,6 +1299,7 @@ struct ChatScreen: View {
               let index = thread.messages.firstIndex(where: { $0.id == messageID }) else { return }
         focusComposer(false); followsOutput = false
         focusedMessageID = nil
+        messageHighlight = nil
         pendingMessageJump = ChatMessageJump(threadID: threadID, messageID: messageID)
         // Render the target even when it is older than the default last 100 messages.
         visibleMessageCount = max(visibleMessageCount, thread.messages.count - index)
@@ -1270,6 +1313,7 @@ struct ChatScreen: View {
                   thread.messages.contains(where: { $0.id == request.messageID }) else { return }
             followsOutput = false
             focusedMessageID = request.messageID
+            messageHighlight = request.messageID
             scrollBox.scrollToMessage(request.messageID)
             pendingMessageJump = nil
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) {
@@ -1280,7 +1324,7 @@ struct ChatScreen: View {
         }
     }
     private func clearMessageNavigation() {
-        pendingMessageJump = nil; focusedMessageID = nil
+        pendingMessageJump = nil; focusedMessageID = nil; messageHighlight = nil
     }
 
     @ViewBuilder private func messageRow(_ message: ChatMessage, threadID: UUID?, isLast: Bool) -> some View {
@@ -1304,7 +1348,7 @@ struct ChatScreen: View {
                 from: message.content,
                 hasImages: message.images?.isEmpty == false
             )
-            withMotion(Motion.snappy) { quotingMessage = QuotedMessage(author: author, excerpt: excerpt) }
+            withAnimation(Motion.fade) { quotingMessage = QuotedMessage(author: author, excerpt: excerpt) }
             Haptic.tap()
             focusComposer(true)
         } : nil
@@ -1366,7 +1410,7 @@ struct ChatScreen: View {
         if scrollUIState.showJumpToLatest != showJump { scrollUIState.showJumpToLatest = showJump }
         // Only a page that changed size: not your own scrolling, and not the first measure
         // (the chat positions itself when it opens).
-        guard !new.sameSize(as: old), old.containerHeight > 0, !store.isPreview,
+        guard !new.sameSize(as: old), old.containerHeight > 0, (!store.isPreview || scrollBox.followsGrowth),
               shouldFollowOutput, scrollBox.touch == nil else { return }
         let windowChanged = abs(new.insetBottom - old.insetBottom) >= 0.5
             || abs(new.insetTop - old.insetTop) >= 0.5
@@ -1384,6 +1428,7 @@ struct ChatScreen: View {
     private func transcriptPhase(_ phase: ScrollPhase) {
         switch phase {
         case .interacting:
+            scrollBox.endSendLanding()
             guard scrollBox.touch == nil else { return }
             // A finger on the page: stop pushing it, so the page never fights the finger.
             scrollBox.touch = scrollBox.geometry
@@ -1412,7 +1457,7 @@ struct ChatScreen: View {
 
     private func regeneratePreservingDraftImages() {
         let origin = store.activeThreadID
-        store.regenerate()
+        withAnimation(reduceMotion ? Motion.fade : Motion.Message.retry) { store.regenerate() }
         carryDraftImagesToNewVersion(from: origin)
     }
 
@@ -2118,9 +2163,10 @@ struct ChatScreen: View {
                 if !pendingDocuments.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: Space.s) {
-                            ForEach(pendingDocuments) { doc in
+                            ForEach(Array(pendingDocuments.enumerated()), id: \.element.id) { index, doc in
                                 HStack(spacing: 6) {
                                     Button {
+                                        pendingDocSource = doc.id
                                         previewingDocument = DocumentPreviewTarget(
                                             title: doc.fileExtension.isEmpty ? doc.name : "\(doc.name).\(doc.fileExtension)",
                                             text: doc.text
@@ -2144,6 +2190,7 @@ struct ChatScreen: View {
                                         .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.pressFeedback)
+                                    .zoomSource(Optional(doc.id), in: pendingDocZoom)
                                     Button {
                                         withMotion(Motion.snappy) { pendingDocuments.removeAll { $0.id == doc.id } }
                                     } label: {
@@ -2161,19 +2208,19 @@ struct ChatScreen: View {
                                 .padding(.vertical, 7)
                                 .background(Ink.raised, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
                                 .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).stroke(Ink.line, lineWidth: SurfaceStyle.rule))
-                                .transition(.pop)
+                                .transition(index < Motion.staggerLimit ? .attachment.animation(reduceMotion ? Motion.fade : Motion.lively.delay(Double(index) * Motion.stagger)) : .identity)
                             }
                         }
                     }
                     .transition(.barRise)
                     .sheet(item: $previewingDocument) { target in
-                        DocumentPreviewSheet(target: target)
+                        DocumentPreviewSheet(target: target).zoomDestination(pendingDocSource, in: pendingDocZoom)
                     }
                 }
                 if !pendingImages.isEmpty || loadingPhotos {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 10) {
-                            ForEach(pendingImages) { item in
+                            ForEach(Array(pendingImages.enumerated()), id: \.element.id) { index, item in
                                 Image(uiImage: item.preview).resizable().scaledToFill()
                                     .frame(width: 64, height: 64)
                                     .clipShape(RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
@@ -2185,7 +2232,7 @@ struct ChatScreen: View {
                                                 .padding(3).contentShape(Rectangle())
                                         }.buttonStyle(.pressFeedback).accessibilityLabel("移除这张图片")
                                     }
-                                    .transition(.pop)
+                                    .transition(index < Motion.staggerLimit ? .attachment.animation(reduceMotion ? Motion.fade : Motion.lively.delay(Double(index) * Motion.stagger)) : .identity)
                             }
                             if loadingPhotos { ProgressView().frame(width: 64, height: 64) }
                         }
@@ -2210,7 +2257,7 @@ struct ChatScreen: View {
                         Spacer(minLength: 4)
                         Button {
                             Haptic.tap()
-                            withMotion(Motion.snappy) { quotingMessage = nil }
+                            withAnimation(Motion.fade) { quotingMessage = nil }
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .font(.system(size: SymbolSize.inline, weight: .regular))
@@ -2222,7 +2269,7 @@ struct ChatScreen: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
                     .background(Ink.raised, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
-                    .transition(.barRise)
+                    .transition(.opacity)
                 }
                 Group {
                     if usesPreviewKeyboard {
@@ -2235,14 +2282,22 @@ struct ChatScreen: View {
                         ZStack(alignment: .topLeading) {
                             TextField(ghostText == nil ? composerPlaceholder : "", text: draft, axis: .vertical)
                                 .userMessageStyle().lineLimit(1...5)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .onGeometryChange(for: CGFloat.self) { ceil($0.size.height) } action: { next in
+                                    guard next > 0, next != fieldHeight else { return }
+                                    if fieldHeight == nil || reduceMotion { fieldHeight = next }
+                                    else { withAnimation(Motion.snappy) { fieldHeight = next } }
+                                }
+                                .frame(height: fieldHeight, alignment: .top)
                                 .focused($composerFocused).tint(Ink.ink)
+                                .accessibilityIdentifier("chat-composer")
                             if let ghost = ghostText {
                                 if isComposerFocused {
                                     Text(ghost).userMessageStyle().foregroundStyle(Ink.ink3.opacity(0.75)).lineLimit(4)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .allowsHitTesting(false).accessibilityHidden(true)
                                         .id(ghost)
-                                        .transition(.ghostSwap)
+                                        .transition(.opacity)
                                 } else {
                                     // Unfocused, a tap puts it in to edit; send takes it as is.
                                     Button { takeGhost(send: false) } label: {
@@ -2254,7 +2309,8 @@ struct ChatScreen: View {
                                     .buttonStyle(.pressFeedback)
                                     .id(ghost)
                                     // A new suggestion drifts up into the field; 换一条 swaps it the same way.
-                                    .transition(.ghostSwap)
+                                    .transition(.opacity)
+                                    .accessibilityIdentifier("reply-suggestion-\(suggestionIndex % max(1, ghostReplies.count))")
                                     .accessibilityLabel("猜你想说：\(ghost)，点一下放进输入框修改，或直接点发送")
                                 }
                             }
@@ -2263,7 +2319,6 @@ struct ChatScreen: View {
                     }
                 }
                     .disabled(!store.canPersist)
-                    .accessibilityIdentifier("chat-composer")
                 HStack(spacing: 10) {
                     attachmentButton
                     let _ = store.webRoutingRevision
@@ -2491,7 +2546,13 @@ struct ChatScreen: View {
             .allowsHitTesting(false)
         }
         // Bars above the input come and go with one spring, and the panel resizes with it.
-        .animation(Motion.snappy.motionSafe, value: composerLayoutSignature)
+        .animation(reduceMotion ? Motion.fade : Motion.list, value: pendingImages.map(\.id))
+        .animation(reduceMotion ? Motion.fade : Motion.list, value: pendingDocuments.map(\.id))
+        .animation(reduceMotion ? Motion.fade : Motion.snappy, value: store.composerNotice?.id)
+        .animation(reduceMotion ? Motion.fade : Motion.snappy, value: attachmentReport)
+        .animation(reduceMotion ? Motion.fade : Motion.snappy, value: store.noticeMessage)
+        .animation(reduceMotion ? Motion.fade : Motion.snappy, value: store.pendingApproval?.id)
+        .animation(Motion.fade, value: ghostText)
         .accessibilityElement(children: .contain).accessibilityIdentifier("chat-composer-panel")
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
             if abs(composerPanelHeight - newHeight) > 0.5 {
@@ -2593,16 +2654,16 @@ private struct SwipeTimestampRow<Content: View>: View {
     var body: some View {
         let offset = timestamp == nil ? 0 : timeReveal.offset
         content()
-            .offset(x: offset)
+            .offset(x: Motion.reduced ? 0 : offset)
             .overlay(alignment: .trailing) {
-                if let timestamp, offset < -4 {
-                    let progress = min(1.0, max(0.0, Double(-offset - 4) / 34.0))
+                if let timestamp, offset < -Motion.Timestamp.start {
+                    let progress = min(1.0, max(0.0, Double((-offset - Motion.Timestamp.start) / Motion.Timestamp.reveal)))
                     Text(MessageTime.swipeLabel(timestamp))
                         .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                         .foregroundStyle(Ink.ink3)
                         .lineLimit(1)
                         .fixedSize()
-                        .offset(x: 56 + offset)
+                        .offset(x: Motion.reduced ? 0 : 56 + offset)
                         .opacity(progress)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
@@ -2779,6 +2840,8 @@ struct MessageView: View, Equatable {
     var openSavedFile: (SavedFile) -> Void = { _ in }
     @State private var selecting = false
     @State private var showSourcesSheet = false
+    @Environment(\.chatZoomSpace) private var zoomSpace
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @Namespace private var documentZoom
     @State private var showDocumentArtifact = false
 
@@ -2834,6 +2897,7 @@ struct MessageView: View, Equatable {
                 content
             }
         }
+        .zoomSource(ChatZoomSource.edit(message.id), in: zoomSpace)
         .contextMenu {
             // The most used actions come first; extra actions live below.
             Section {
@@ -2871,6 +2935,12 @@ struct MessageView: View, Equatable {
                     Text(usageLabel(usage))
                 }
             }
+        } preview: {
+            Text(cleanCopyText.isEmpty ? (message.role == .user ? "你的消息" : "Sermo") : String(cleanCopyText.prefix(480)))
+                .readingStyle().lineLimit(8).foregroundStyle(Ink.ink)
+                .padding(Space.l).frame(idealWidth: Motion.Message.previewWidth, maxWidth: Motion.Message.previewWidth, alignment: .leading)
+                .background(message.role == .user ? Personal.bubble : Ink.paper, in: RoundedRectangle(cornerRadius: Radius.card))
+                .scaleEffect(reduced ? 1 : Motion.Message.previewScale)
         }
         .sheet(isPresented: $selecting) { SelectableTextSheet(text: cleanCopyText) }
         .sheet(isPresented: $showSourcesSheet) {
@@ -2951,20 +3021,24 @@ struct MessageView: View, Equatable {
             HStack(spacing: 14) {
                 CopyGlyphButton(label: "复制回答") { message.content }
                     .frame(width: 24, height: 28)
+                    .arrive(distance: Motion.Message.actionLift, active: celebrates)
                 Button { selecting = true } label: {
                     ClaudeActionGlyph(kind: .selectText)
                         .frame(width: 24, height: 28)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("选择部分文字")
+                    .arrive(delay: Motion.stagger * 1, distance: Motion.Message.actionLift, active: celebrates)
                 Button { edit() } label: {
                     ClaudeActionGlyph(kind: .edit)
                         .frame(width: 24, height: 28)
                         .contentShape(Rectangle())
                 }
                 .disabled(isGenerating).accessibilityLabel("编辑回答")
+                    .arrive(delay: Motion.stagger * 2, distance: Motion.Message.actionLift, active: celebrates)
                 if message.state == .complete, let speech {
                     SpeechPlaybackControl(speech: speech, text: message.content, messageID: message.id)
+                    .arrive(delay: Motion.stagger * 3, distance: Motion.Message.actionLift, active: celebrates)
                 }
                 if isLast {
                     Button { regenerate() } label: {
@@ -2973,13 +3047,13 @@ struct MessageView: View, Equatable {
                             .contentShape(Rectangle())
                     }
                     .disabled(isGenerating || !canRegenerate).accessibilityLabel("重新生成")
+                    .arrive(delay: Motion.stagger * 4, distance: Motion.Message.actionLift, active: celebrates)
                 }
                 Spacer(minLength: 4)
             }
             .foregroundStyle(Ink.ink2.opacity(0.72))
-            .buttonStyle(.pressFeedback)
+            .buttonStyle(.glyphPress)
             .padding(.top, 6)
-            .arrive(delay: 0.02, active: celebrates)
             if (message.webSources?.isEmpty == false) || supportsDocumentArtifact {
                 HStack(spacing: 14) {
                     if let sources = message.webSources, !sources.isEmpty {
@@ -3027,7 +3101,7 @@ struct MessageView: View, Equatable {
                     }
                     Spacer(minLength: 0)
                 }
-                .arrive(delay: 0.08, active: celebrates)
+                .transition(.opacity)
             }
             // What this answer cost, as one faint line at the very bottom — where Claude
             // puts 「Claude 是 AI，可能会出错」.
@@ -3038,7 +3112,7 @@ struct MessageView: View, Equatable {
                     .monospacedDigit()
                     .lineLimit(1)
                     .accessibilityLabel("这条回答的用量：\(usageLabel(usage))")
-                    .arrive(delay: 0.14, distance: 4, active: celebrates)
+                    .transition(.opacity)
             }
         }
     }
@@ -3185,7 +3259,7 @@ struct MarkdownAnswer: View, Equatable {
                 let key = inkKey.map { "\($0)|\(index)" }
                 blockView(block, key: key, tail: tail)
                     // A block that is not text (code, a table, a rule) fades in as it appears.
-                    .arrive(distance: 6, active: tail && !block.inks)
+                    .transition(.opacity)
             }
         }
         if expandsWidth {
@@ -3213,7 +3287,7 @@ struct MarkdownAnswer: View, Equatable {
                     }
                     .padding(.leading, 4 + CGFloat(item.level) * 20)
                     // A new item's marker comes in with its first words.
-                    .arrive(distance: 4, active: tail && lastItem)
+                    .transition(.opacity)
                 }
             }
         case .quote(let text, let marks):
@@ -3260,17 +3334,13 @@ struct MarkdownAnswer: View, Equatable {
     }
 }
 
-private extension MarkdownBlock {
-    /// Blocks drawn as running text, which ink in character by character.
-    var inks: Bool {
-        switch self {
-        case .paragraph, .heading, .list, .quote: return true
-        case .table, .divider, .code, .math: return false
-        }
-    }
-}
-
 private struct MarkdownTableBlockView: View, Equatable {
+    @State private var edges: HorizontalEdges = []
+    private struct HorizontalEdges: OptionSet {
+        let rawValue: Int
+        static let left = Self(rawValue: 1)
+        static let right = Self(rawValue: 2)
+    }
     let header: [String]
     let rows: [[String]]
     let alignments: [TableAlignment]
@@ -3284,18 +3354,33 @@ private struct MarkdownTableBlockView: View, Equatable {
             Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
                 GridRow {
                     ForEach(Array(header.enumerated()), id: \.offset) { column, cell in
-                        TableCell(text: cell, header: true, alignment: alignments[min(column, alignments.count - 1)])
+                        TableCell(text: cell, header: true, alignment: alignments.indices.contains(column) ? alignments[column] : (alignments.last ?? .leading))
                     }
                 }
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     GridRow {
                         ForEach(Array(row.enumerated()), id: \.offset) { column, cell in
-                            TableCell(text: cell, header: false, alignment: alignments[min(column, alignments.count - 1)])
+                            TableCell(text: cell, header: false, alignment: alignments.indices.contains(column) ? alignments[column] : (alignments.last ?? .leading))
                         }
                     }
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+        }
+        .onScrollGeometryChange(for: HorizontalEdges.self) { geo in
+            var result: HorizontalEdges = []
+            if geo.visibleRect.minX > 1 { result.insert(.left) }
+            if geo.contentSize.width - geo.visibleRect.maxX > 1 { result.insert(.right) }
+            return result
+        } action: { _, next in withAnimation(Motion.fade) { edges = next } }
+        .overlay {
+            HStack(spacing: 0) {
+                LinearGradient(colors: [Ink.paper, .clear], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: Motion.Message.tableEdge).opacity(edges.contains(.left) ? 0.8 : 0)
+                Spacer(minLength: 0)
+                LinearGradient(colors: [.clear, Ink.paper], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: Motion.Message.tableEdge).opacity(edges.contains(.right) ? 0.8 : 0)
+            }.allowsHitTesting(false).accessibilityHidden(true)
         }
     }
 }
@@ -3407,10 +3492,10 @@ struct CopyGlyphButton: View {
         Button {
             UIPasteboard.general.string = text()
             Haptic.success()
-            withMotion(Motion.lively) { copied = true }
+            withAnimation(Motion.reduced ? Motion.fade : Motion.snappy) { copied = true }
             resetTask?.cancel()
             resetTask = Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                try? await Task.sleep(for: Motion.Message.copiedHold)
                 guard !Task.isCancelled else { return }
                 withMotion(Motion.snappy) { copied = false }
             }
@@ -3418,14 +3503,14 @@ struct CopyGlyphButton: View {
             ZStack {
                 ClaudeActionGlyph(kind: .copy, size: size, lineWidth: lineWidth)
                     .opacity(copied ? 0 : 1)
-                    .scaleEffect(copied ? 0.6 : 1)
+                    .scaleEffect(Motion.reduced ? 1 : (copied ? 0.6 : 1))
                 ClaudeActionGlyph(kind: .copied, size: size, lineWidth: lineWidth)
                     .opacity(copied ? 1 : 0)
-                    .scaleEffect(copied ? 1 : 0.4)
+                    .scaleEffect(Motion.reduced ? 1 : (copied ? 1 : 0.4))
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.pressFeedback)
+        .buttonStyle(.glyphPress)
         .accessibilityLabel(copied ? "已复制" : label)
     }
 }
@@ -3635,6 +3720,8 @@ private struct DocumentPreviewTarget: Identifiable {
 }
 
 private struct MessageDocumentCards: View {
+    @Namespace private var documentZoom
+    @State private var sourceID: String?
     let attachments: [MessageDocumentAttachment]
     @State private var previewTarget: DocumentPreviewTarget?
 
@@ -3643,6 +3730,7 @@ private struct MessageDocumentCards: View {
             ForEach(attachments) { item in
                 Button {
                     let fullTitle = item.fileExtension.isEmpty ? item.name : "\(item.name).\(item.fileExtension)"
+                    sourceID = item.id
                     previewTarget = DocumentPreviewTarget(title: fullTitle, text: item.text)
                 } label: {
                     HStack(spacing: Space.s) {
@@ -3670,10 +3758,11 @@ private struct MessageDocumentCards: View {
                     .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).stroke(Ink.line, lineWidth: SurfaceStyle.rule))
                 }
                 .buttonStyle(.pressFeedback)
+                .zoomSource(Optional(item.id), in: documentZoom)
             }
         }
         .sheet(item: $previewTarget) { target in
-            DocumentPreviewSheet(target: target)
+            DocumentPreviewSheet(target: target).zoomDestination(sourceID, in: documentZoom)
         }
     }
 }

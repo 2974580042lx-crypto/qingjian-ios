@@ -80,14 +80,14 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  attachment-ui:
+  navigation-ui:
     runs-on: macos-15
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Test photo and file picker handoffs
+      - name: Run all navigation and attachment UI tests
         working-directory: QingJian
         run: |
           set -euo pipefail
@@ -98,12 +98,12 @@ jobs:
           xcrun simctl boot "$device"
           xcrun simctl bootstatus "$device" -b
           xcrun simctl addmedia "$device" Tests/Fixtures/study-backup-question.jpg
-          xcodebuild test -project QingJian.xcodeproj -scheme QingJian ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO -only-testing:QingJianUITests/NavigationUITests/testAttachmentPickersReopenAfterCancellation -only-testing:QingJianUITests/NavigationUITests/testSendPhotoFromSystemLibrary -resultBundlePath "$RUNNER_TEMP/Attachments.xcresult"
+          xcodebuild test -project QingJian.xcodeproj -scheme QingJian ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO -only-testing:QingJianUITests/NavigationUITests -resultBundlePath "$RUNNER_TEMP/Navigation.xcresult"
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: attachment-ui-results
-          path: ${{ runner.temp }}/Attachments.xcresult
+          name: navigation-ui-results
+          path: ${{ runner.temp }}/Navigation.xcresult
 
   tests:
     runs-on: macos-15

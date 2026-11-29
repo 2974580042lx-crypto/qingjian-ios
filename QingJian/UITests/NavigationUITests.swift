@@ -50,18 +50,21 @@ final class NavigationUITests: XCTestCase {
         app.launchArguments = ["--ui-preview", "--preview-settings", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
         XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 8))
-        let template = app.buttons["学习讲解"]
-        for _ in 0..<15 where !template.isHittable { app.swipeUp() }
-        XCTAssertTrue(template.isHittable)
-        template.tap() // Changes the draft, without tapping Save.
+        app.buttons["聊天与指令"].tap()
+        let expand = app.buttons["展开全局默认指令"]
+        for _ in 0..<12 where !expand.isHittable { app.swipeUp() }
+        XCTAssertTrue(expand.isHittable)
+        expand.tap()
         let editor = app.textViews["system-prompt-editor"]
+        editor.tap()
+        editor.typeText(" unsaved-93")
         let draft = try XCTUnwrap(editor.value as? String)
-        XCTAssertFalse(draft.isEmpty)
+        XCTAssertTrue(draft.contains("unsaved-93"))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["settings-personalization"].tap()
         let picker = app.descendants(matching: .any).matching(identifier: "font-choice").firstMatch
-        for _ in 0..<8 where !picker.isHittable { app.swipeUp() }
-        XCTAssertTrue(picker.isHittable)
-        let original: String = try XCTUnwrap(picker.value as? String,
-                                            "The font picker must expose its actual selected font.")
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        let original = try XCTUnwrap(picker.value as? String)
         let choices: [String] = ["内置宋体", "系统字体", "自定义字体"]
         guard choices.contains(original) else {
             XCTFail("The font picker reported an unknown selection: \(original)")
@@ -70,18 +73,19 @@ final class NavigationUITests: XCTestCase {
         let target = original.contains("系统字体") ? "内置宋体" : "系统字体"
         picker.tap()
         app.buttons[target].firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["设置"].exists, "Font changes must preserve the settings sheet.")
+        XCTAssertTrue(app.navigationBars["个性化"].exists, "Font changes must preserve the presented settings page.")
         let changed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             picker.value as? String == target
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed, "The test must actually change the font.")
-        for _ in 0..<10 where !editor.isHittable { app.swipeDown() }
-        XCTAssertEqual(editor.value as? String, draft, "Changing a font must not discard the unsaved prompt.")
-        capture(app, name: "font-change-keeps-settings-draft")
-        // Keep the existing screenshot tests' appearance independent of this test.
-        for _ in 0..<8 where !picker.isHittable { app.swipeUp() }
         picker.tap()
         app.buttons[original].firstMatch.tap()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["聊天与指令"].tap()
+        for _ in 0..<12 where !editor.isHittable && !expand.isHittable { app.swipeUp() }
+        if expand.isHittable { expand.tap() }
+        XCTAssertEqual(editor.value as? String, draft, "Changing a font must not discard the unsaved prompt.")
+        capture(app, name: "font-change-keeps-settings-draft")
     }
 
     @MainActor func testSuggestedReplyIsEditableAndDoesNotSendUntilRequested() {
@@ -290,9 +294,14 @@ final class NavigationUITests: XCTestCase {
         app.buttons["发送消息"].tap()
         let reply = app.staticTexts["这是界面预览中的示例回答。"]
         XCTAssertTrue(reply.waitForExistence(timeout: 5))
-        XCTAssertTrue(reply.isHittable)
         let composer = app.descendants(matching: .any).matching(identifier: "chat-composer-panel").firstMatch
-        XCTAssertLessThan(reply.frame.maxY, composer.frame.minY, "New replies must scroll into the readable area above the composer.")
+        let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            reply.isHittable && reply.frame.maxY < composer.frame.minY
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 2), .completed,
+                       "New replies must settle fully above the composer. Reply \(reply.frame), panel \(composer.frame)\n\(app.debugDescription)")
+        XCTAssertTrue(reply.isHittable)
+        XCTAssertLessThan(reply.frame.maxY, composer.frame.minY)
         capture(app, name: "new-reply-above-composer")
     }
 
@@ -303,6 +312,9 @@ final class NavigationUITests: XCTestCase {
         XCTAssertTrue(profile.waitForExistence(timeout: 3))
         profile.tap()
         XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 4))
+        let usage = app.buttons["用量明细"]
+        for _ in 0..<6 where !usage.isHittable { app.swipeUp() }
+        usage.tap()
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "usage-calendar").firstMatch.waitForExistence(timeout: 4))
         capture(app, name: "settings-from-sidebar")
     }
@@ -334,9 +346,16 @@ final class NavigationUITests: XCTestCase {
         capture(app, name: "all-chats-after-bulk-move")
         app.buttons["完成"].firstMatch.tap()
         XCTAssertTrue(app.buttons["sidebar-new-chat"].waitForExistence(timeout: 4))
-        let emptied = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            app.buttons.matching(identifier: "history-thread-row").count == 0 }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [emptied], timeout: 4), .completed, "Moved conversations leave recents.")
+        // The preview contains exactly one pinned conversation. Moving it keeps that pin.
+        let moved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            app.buttons.matching(identifier: "history-thread-row").count == 1 &&
+                app.staticTexts["读书时留下的想法"].exists &&
+                !app.staticTexts["长对话滚动检查"].exists
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 4), .completed, app.debugDescription)
+        app.buttons["sidebar-pinned-project"].tap()
+        XCTAssertTrue(app.staticTexts["长对话滚动检查"].waitForExistence(timeout: 4),
+                      "The unpinned conversation must actually appear in the destination project.")
         capture(app, name: "recents-after-bulk-move")
     }
 

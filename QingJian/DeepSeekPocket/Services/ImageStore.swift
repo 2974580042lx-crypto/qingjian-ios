@@ -84,6 +84,10 @@ enum ImageStore {
         return "data:image/jpeg;base64," + data.base64EncodedString()
     }
 
+    static func cachedThumbnail(named name: String) -> UIImage? {
+        thumbnails.object(forKey: name as NSString)
+    }
+
     static func thumbnail(named name: String) -> UIImage? {
         if let cached = thumbnails.object(forKey: name as NSString) { return cached }
         guard isSafe(name), let url = try? directory().appendingPathComponent(name),

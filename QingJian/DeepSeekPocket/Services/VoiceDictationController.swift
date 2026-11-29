@@ -9,7 +9,7 @@ import Speech
 final class VoiceDictationController: ObservableObject {
     @Published var transcript: String = ""
     @Published private(set) var isListening: Bool = false
-    @Published private(set) var audioLevel: Double = 0
+    let meter = DictationMeter()
     @Published private(set) var authState: VoiceAuthorizationState = .notDetermined
     @Published var statusMessage: String = "点击下方话筒开始说话"
     @Published var errorMessage: String?
@@ -26,7 +26,9 @@ final class VoiceDictationController: ObservableObject {
         beforeStart()
         errorMessage = nil
 
+        let currentToken = sessionToken
         let state = await ensurePermissions()
+        guard sessionToken == currentToken, !Task.isCancelled else { return }
         authState = state
         guard state.isReady else {
             errorMessage = state.userMessage
@@ -51,8 +53,6 @@ final class VoiceDictationController: ObservableObject {
             return
         }
 
-        let currentToken = UUID()
-        sessionToken = currentToken
         recognizer = speechRecognizer
 
         do {
@@ -82,8 +82,8 @@ final class VoiceDictationController: ObservableObject {
                 request?.append(buffer)
                 let rms = Self.computeNormalizedLevel(from: buffer)
                 Task { @MainActor [weak self] in
-                    guard let self, self.isListening else { return }
-                    self.audioLevel = (self.audioLevel * 0.65) + (rms * 0.35)
+                    guard let self, self.sessionToken == currentToken, self.isListening else { return }
+                    self.meter.record(rms)
                 }
             }
 
@@ -131,7 +131,7 @@ final class VoiceDictationController: ObservableObject {
     func stopListening() {
         sessionToken = UUID()
         isListening = false
-        audioLevel = 0
+        meter.reset()
 
         if let engine = audioEngine {
             engine.inputNode.removeTap(onBus: 0)
@@ -212,5 +212,26 @@ final class VoiceDictationController: ObservableObject {
         // Convert roughly to 0...1 visual level
         let scaled = min(1.0, max(0.0, Double(rms) * 8.5))
         return scaled
+    }
+}
+
+@MainActor
+final class DictationMeter: ObservableObject {
+    @Published private(set) var levels = Array(repeating: 0.0, count: Motion.Voice.bars)
+    private var lastSample = TimeInterval.zero
+    private var smoothed = 0.0
+
+    func record(_ rms: Double) {
+        smoothed = smoothed * 0.65 + rms * 0.35
+        let now = ProcessInfo.processInfo.systemUptime
+        let interval = Motion.Voice.interval * (ProcessInfo.processInfo.isLowPowerModeEnabled ? 2 : 1)
+        guard now - lastSample >= interval else { return }
+        lastSample = now
+        levels = Array(levels.dropFirst()) + [smoothed]
+    }
+    func reset() {
+        lastSample = 0
+        smoothed = 0
+        levels = Array(repeating: 0, count: Motion.Voice.bars)
     }
 }

@@ -10,6 +10,11 @@ struct VoiceDictationSheet: View {
     @StateObject private var controller = VoiceDictationController()
     @State private var mode: VoiceInputMode
     @State private var hasAutoStarted = false
+    @FocusState private var editingTranscript: Bool
+    private var showsLiveInk: Bool {
+        controller.isListening && !editingTranscript && !controller.transcript.isEmpty &&
+            controller.transcript.count <= 80 && !controller.transcript.contains("\n")
+    }
 
     let activeProject: ChatProject?
     let onInsertDraft: (String) -> Void
@@ -62,10 +67,17 @@ struct VoiceDictationSheet: View {
                 // Editable live transcript area so minor homophones can be fixed in one tap
                 ZStack(alignment: .topLeading) {
                     TextEditor(text: $controller.transcript)
+                        .focused($editingTranscript)
                         .font(TypeScale.body)
-                        .foregroundStyle(Ink.ink)
+                        .foregroundStyle(showsLiveInk ? Color.clear : Ink.ink)
                         .scrollContentBackground(.hidden)
                         .padding(10)
+                    if showsLiveInk {
+                        DictatedSuffix(text: controller.transcript)
+                            .font(TypeScale.body).foregroundStyle(Ink.ink)
+                            .padding(.horizontal, 15).padding(.vertical, 18)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
                     if controller.transcript.isEmpty {
                         Text(mode == .oralDrill
                              ? "对着手机直接口述背诵答案（例如：两税法背景、内容与影响），说完点「发给 Sermo 判分」…"
@@ -117,21 +129,15 @@ struct VoiceDictationSheet: View {
                     }
                 } label: {
                     ZStack {
-                        if controller.isListening {
-                            Circle()
-                                .fill(Ink.seal.opacity(0.18))
-                                .frame(
-                                    width: 68 + CGFloat(controller.audioLevel * 24),
-                                    height: 68 + CGFloat(controller.audioLevel * 24)
-                                )
-                                .animation(.easeOut(duration: 0.12), value: controller.audioLevel)
-                        }
                         Circle()
                             .fill(controller.isListening ? Ink.seal : Ink.solid)
                             .frame(width: 62, height: 62)
-                        Image(systemName: controller.isListening ? "stop.fill" : "mic.fill")
-                            .font(.system(size: controller.isListening ? 20 : 24, weight: .medium))
-                            .foregroundStyle(controller.isListening ? Ink.onSeal : Ink.onSolid)
+                        if controller.isListening {
+                            VoiceWaveform(meter: controller.meter).foregroundStyle(Ink.onSeal)
+                        } else {
+                            Image(systemName: "mic.fill").font(.system(size: 24, weight: .regular))
+                                .foregroundStyle(Ink.onSolid)
+                        }
                     }
                     .frame(width: 92, height: 84)
                     .contentShape(Circle())
@@ -238,6 +244,68 @@ struct VoiceDictationSheet: View {
             return "已进入英语口述复述/翻译核对模式。"
         case nil:
             return "口述抽背模式：发送后 Sermo 会按采分点批改遗漏并给出考场表述。"
+        }
+    }
+}
+
+private struct VoiceWaveform: View {
+    @ObservedObject var meter: DictationMeter
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    var body: some View {
+        HStack(spacing: Motion.Voice.gap) {
+            ForEach(meter.levels.indices, id: \.self) { i in
+                let level = CGFloat(min(1, max(0, meter.levels[i])))
+                let height = Motion.Voice.base + (Motion.Voice.peak - Motion.Voice.base) * level
+                Capsule().frame(width: Motion.Voice.width, height: Motion.Voice.peak)
+                    .scaleEffect(y: reduced ? 1 : height / Motion.Voice.peak)
+                    .opacity(reduced ? 0.35 + Double(level) * 0.65 : 1)
+            }
+        }.animation(Motion.Voice.level, value: meter.levels).accessibilityHidden(true)
+    }
+}
+
+private struct DictatedSuffix: View {
+    let text: String
+    @State private var prefixCount = 0
+    @State private var progress = 1.0
+    var body: some View {
+        Text(verbatim: text)
+            .textRenderer(DictationRenderer(prefixCount: prefixCount, progress: progress))
+            .onChange(of: text, initial: true) { old, new in
+                prefixCount = old == new ? 0 : new.commonPrefix(with: old).count
+                var immediate = Transaction()
+                immediate.disablesAnimations = true
+                withTransaction(immediate) { progress = 0 }
+            }
+            .task(id: text) {
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                withAnimation(Motion.quickFade) { progress = 1 }
+            }
+    }
+}
+
+private struct DictationRenderer: TextRenderer {
+    let prefixCount: Int
+    var progress: Double
+    var animatableData: Double {
+        get { progress }
+        set { progress = newValue }
+    }
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        var index = 0
+        for line in layout {
+            for run in line {
+                for glyph in run {
+                    var ink = context
+                    if index >= prefixCount {
+                        let lag = min(0.35, Double(index - prefixCount) * Motion.stagger)
+                        ink.opacity = min(1, max(0, (progress - lag) / (1 - lag)))
+                    }
+                    ink.draw(glyph)
+                    index += 1
+                }
+            }
         }
     }
 }

@@ -176,6 +176,7 @@ struct ArtifactPreviewSheet: View {
     @State private var mode: ViewMode
     @State private var reloadToken = UUID()
     @State private var copied = false
+    @State private var copyReset: Task<Void, Never>?
     @State private var exportURL: URL?
 
     enum ViewMode: String, CaseIterable, Identifiable {
@@ -251,6 +252,7 @@ struct ArtifactPreviewSheet: View {
         }
         .tint(Ink.ink)
         .presentationDragIndicator(.visible)
+        .onDisappear { copyReset?.cancel(); copied = false }
         .sheet(isPresented: Binding(get: { exportURL != nil }, set: { if !$0 { exportURL = nil } }), onDismiss: cleanupExportFile) {
             if let url = exportURL { ShareSheet(items: [url]) }
         }
@@ -274,11 +276,13 @@ struct ArtifactPreviewSheet: View {
 
     private func copyAll() {
         UIPasteboard.general.string = artifact.rawText
-        Haptic.tap()
-        copied = true
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            copied = false
+        Haptic.success()
+        withAnimation(Motion.reduced ? Motion.fade : Motion.snappy) { copied = true }
+        copyReset?.cancel()
+        copyReset = Task { @MainActor in
+            try? await Task.sleep(for: Motion.Message.copiedHold)
+            guard !Task.isCancelled else { return }
+            withAnimation(Motion.fade) { copied = false }
         }
     }
 

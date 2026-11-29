@@ -487,7 +487,6 @@ struct TranscriptLeftSwipePan: UIViewRepresentable {
         var owner: TranscriptLeftSwipePan
         weak var attachmentView: AttachmentView?
         private weak var window: UIWindow?
-        private var hapticTriggered = false
 
         private lazy var pan: UIPanGestureRecognizer = {
             let recognizer = UIPanGestureRecognizer(target: self, action: #selector(handle(_:)))
@@ -574,7 +573,6 @@ struct TranscriptLeftSwipePan: UIViewRepresentable {
                 resetOffset(animated: true)
             case .began:
                 guard let window else { resetOffset(animated: false); return }
-                hapticTriggered = false
                 if let container = attachmentView?.superview {
                     cancelVerticalScrollPans(in: container)
                 }
@@ -590,19 +588,14 @@ struct TranscriptLeftSwipePan: UIViewRepresentable {
         private func updateOffset(for translationX: CGFloat) {
             // 10pt horizontal deadzone prevents micro-twitches from nudging the page left.
             let effective = min(0, translationX + 10)
-            let clamped = max(-68, effective * 0.68)
+            let clamped = max(-Motion.Timestamp.limit, effective * 0.68)
             owner.model.offset = clamped
-            if clamped <= -40 && !hapticTriggered {
-                hapticTriggered = true
-                Haptic.tap()
-            }
         }
 
         private func resetOffset(animated: Bool) {
-            hapticTriggered = false
             guard owner.model.offset != 0 else { return }
             if animated {
-                withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                withAnimation(Motion.reduced ? Motion.fade : Motion.snappy) {
                     owner.model.offset = 0
                 }
             } else {

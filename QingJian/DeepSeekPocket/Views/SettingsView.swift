@@ -637,7 +637,7 @@ struct SpeechPlaybackControl: View {
                 .frame(width: 24, height: 28)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.pressFeedback)
+        .buttonStyle(.glyphPress)
         .accessibilityLabel(speech.isActive(messageID) ? "停止朗读" : "朗读回答")
         .alert("声音暂时没播放", isPresented: Binding(
             get: { speech.errorMessageID == messageID && speech.errorMessage != nil },
