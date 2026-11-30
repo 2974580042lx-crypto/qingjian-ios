@@ -3209,7 +3209,14 @@ final class AppStore: ObservableObject {
         flushPending()
         guard let ti = threads.firstIndex(where: { $0.id == threadID }),
               let mi = threads[ti].messages.firstIndex(where: { $0.id == messageID }) else { return }
-        if let usage = event.usage { threads[ti].messages[mi].lastRequestUsage = usage }
+        if let usage = event.usage {
+            threads[ti].messages[mi].lastRequestUsage = usage
+            // The subscription catalog may only have loaded during the first request.
+            if threads[ti].messages[mi].modelInputWindow == nil,
+               let slug = threads[ti].messages[mi].subscriptionModel {
+                threads[ti].messages[mi].modelInputWindow = subscription.models.first(where: { $0.slug == slug })?.contextWindow
+            }
+        }
         if let reason = event.finishReason {
             switch reason {
             case "length": threads[ti].messages[mi].note = "达到本次输出上限。可在设置里提高上限后重新生成。"
