@@ -1671,20 +1671,22 @@ final class AppStore: ObservableObject {
                              onProgress: (@MainActor (ChatStreamProgress) -> Void)? = nil,
                              onRestart: @escaping @MainActor () -> Void = {},
                              onEvent: @escaping @MainActor (StreamEvent) -> Void) async throws {
-        switch provider {
-        case .colab:
-            try await colab.stream(request, options: colabOptions ?? settings.colabOptions, drive: drive,
-                onProgress: onProgress, onRestart: onRestart, onEvent: onEvent)
-        case .compatible:
-            try await compatible.stream(request, onProgress: onProgress, onEvent: onEvent)
-        case .chatGPT:
-            try await subscription.stream(request: request, model: subscriptionModel ?? settings.subscriptionModel,
-                effort: effort, summary: summary,
-                nativeWebSearch: nativeWebSearch, nativeImageGeneration: nativeImageGeneration,
-                onProgress: onProgress ?? { _ in }, onEvent: onEvent)
-        case .deepSeek:
-            try await DeepSeekClient(requestTimeout: requestTimeout, resourceTimeout: resourceTimeout)
-                .stream(request: request, key: apiKey, onProgress: onProgress, onEvent: onEvent)
+        try await RequestUsageTrace.$projectSources.withValue(request.debugProjectSources) {
+            switch provider {
+            case .colab:
+                try await colab.stream(request, options: colabOptions ?? settings.colabOptions, drive: drive,
+                    onProgress: onProgress, onRestart: onRestart, onEvent: onEvent)
+            case .compatible:
+                try await compatible.stream(request, onProgress: onProgress, onEvent: onEvent)
+            case .chatGPT:
+                try await subscription.stream(request: request, model: subscriptionModel ?? settings.subscriptionModel,
+                    effort: effort, summary: summary,
+                    nativeWebSearch: nativeWebSearch, nativeImageGeneration: nativeImageGeneration,
+                    onProgress: onProgress ?? { _ in }, onEvent: onEvent)
+            case .deepSeek:
+                try await DeepSeekClient(requestTimeout: requestTimeout, resourceTimeout: resourceTimeout)
+                    .stream(request: request, key: apiKey, onProgress: onProgress, onEvent: onEvent)
+            }
         }
     }
     private func restartColabOutput(threadID: UUID, messageID: UUID, content: String = "", reasoning: String = "") {
@@ -1695,7 +1697,7 @@ final class AppStore: ObservableObject {
               let mi = threads[ti].messages.firstIndex(where: { $0.id == messageID }) else { return }
         threads[ti].messages[mi].content = content
         threads[ti].messages[mi].reasoning = reasoning
-        threads[ti].messages[mi].usage = nil
+        threads[ti].messages[mi].lastRequestUsage = nil
         threads[ti].messages[mi].note = nil
         live.begin(messageID: messageID, startedAt: threads[ti].messages[mi].createdAt)
         live.append(content: content, reasoning: reasoning)
@@ -2151,6 +2153,10 @@ final class AppStore: ObservableObject {
                                 imageNoteResolver: cachedVisionResolver, systemPrompt: systemPrompt,
                                 includeReasoning: usesTools)
             .withTools(specs)
+        if RequestUsageTrace.enabled {
+            built.debugProjectSources = (chatProject?.documents ?? []).filter(\.isIncluded).map { "《\($0.name)》\n\($0.text)" }
+            if let studyNote { built.debugProjectSources.append(studyNote) }
+        }
         var timeText: String?
         if chatProject?.timeAwareness != false,
            let last = threads[ti].messages.lastIndex(where: { $0.role == .user }) {
@@ -2191,6 +2197,7 @@ final class AppStore: ObservableObject {
                     if let explicitSkill { request = request.prefixingLastUserMessage(ProjectSkills.note(explicitSkill)) }
                     // 1.48.1: said plainly, so the model does not conclude (or remember) that it
                     // has no tools at all.
+                    request.debugProjectSources = built.debugProjectSources
                     plain = request.prefixingLastUserMessage(TurnRouter.plainTurnNote)
                 }
                 let recent = history.filter { !$0.content.isEmpty && ($0.role == .user || $0.state == .complete) }
@@ -2222,6 +2229,11 @@ final class AppStore: ObservableObject {
         let request = built
         var answer = ChatMessage(role: .assistant, state: .streaming, model: provider == .deepSeek ? settings.model : nil)
         answer.provider = provider
+        if provider == .chatGPT {
+            answer.modelInputWindow = subscription.models.first(where: { $0.slug == settings.subscriptionModel })?.contextWindow
+        } else if provider == .colab {
+            answer.modelInputWindow = min(max(settings.colabOptions.context, 1024), 262144)
+        }
         if provider == .colab { answer.colabModel = colab.configuration.model }
         let subscriptionModel = settings.subscriptionModel, subscriptionEffort = settings.selectedSubscriptionEffort
         if provider == .chatGPT { answer.provider = .chatGPT; answer.subscriptionModel = subscriptionModel }
@@ -2256,6 +2268,7 @@ final class AppStore: ObservableObject {
                         let id = "route-docs-\(tag)"
                         do {
                             let note = try await self.projectMaterialNote(query, project: proj)
+                            if RequestUsageTrace.enabled, let note { outgoing.debugProjectSources.append(note) }
                             outgoing = outgoing.prefixingLastUserMessage(note ?? "【项目资料】本次检索没有匹配原文，回答时请说明。")
                             self.record(ToolActivity(id: id, title: note == nil ? "项目资料未找到匹配" : "查阅项目资料：\(String(query.prefix(24)))",
                                 status: .done, detail: nil, kind: "library"), threadID: threadID, answerID: answerID)
@@ -2407,17 +2420,27 @@ final class AppStore: ObservableObject {
                     self.storeUsage(total, threadID: threadID, answerID: answerID)
                 } else {
                     var streamReq = outgoing
+                    var accumulated: TokenUsage?
                     for pass in 0..<4 {
                         try await self.waitIfAgentPaused()
                         let priorText = self.live.content
-                        if provider == .chatGPT {
-                            try await self.subscription.stream(request: streamReq, model: subscriptionModel, effort: subscriptionEffort,
-                                                               summary: true, nativeWebSearch: chatGPTBuiltInWebSearch,
-                                                               nativeImageGeneration: armImageGen && pass == 0,
-                                                               onProgress: onProgress, onEvent: onEvent)
-                        } else {
-                            try await self.streamModel(streamReq, provider: provider, colabOptions: settings.colabOptions, onProgress: onProgress,
-                                onRestart: { self.restartColabOutput(threadID: threadID, messageID: answerID, content: priorText) }, onEvent: onEvent)
+                        self.beginRequest(threadID: threadID, answerID: answerID)
+                        var receipt: TokenUsage?
+                        defer {
+                            accumulated = TokenUsage.combined(accumulated, receipt)
+                            self.storeUsage(accumulated, threadID: threadID, answerID: answerID)
+                        }
+                        try await RequestUsageTrace.$answerID.withValue(answerID) {
+                            try await self.streamModel(streamReq, provider: provider, subscriptionModel: subscriptionModel,
+                                effort: subscriptionEffort, colabOptions: settings.colabOptions, summary: provider == .chatGPT,
+                                nativeWebSearch: chatGPTBuiltInWebSearch, nativeImageGeneration: armImageGen && pass == 0,
+                                onProgress: onProgress, onRestart: {
+                                    receipt = nil
+                                    self.restartColabOutput(threadID: threadID, messageID: answerID, content: priorText)
+                                }, onEvent: { event in
+                                    if let usage = event.usage { receipt = usage }
+                                    onEvent(event)
+                                })
                         }
                         let steered = self.drainSteeringNotes()
                         guard !steered.isEmpty, pass < 3 else { break }
@@ -2537,20 +2560,23 @@ final class AppStore: ObservableObject {
             try await waitIfAgentPaused()
             let last = round == ToolLoop.maxRounds - 1
             if last { request = request.answeringWithoutTools() }
+            beginRequest(threadID: threadID, answerID: answerID)
             let buffer = ToolRoundBuffer()
             let prefixContent = live.content, prefixReasoning = live.reasoning
             do {
                 let thread = threads.first(where: { $0.id == threadID })
-                try await streamModel(request, provider: provider, subscriptionModel: subscriptionModel, effort: subscriptionEffort,
-                                      colabOptions: settings(for: thread).colabOptions, summary: provider == .chatGPT,
-                                      nativeWebSearch: nativeWebSearch && !last,
-                                      nativeImageGeneration: nativeImageGeneration && round == 0,
-                                      onProgress: onProgress, onRestart: {
-                    buffer.reset()
-                    self.restartColabOutput(threadID: threadID, messageID: answerID, content: prefixContent, reasoning: prefixReasoning)
-                }) { event in
-                    buffer.consume(event)
-                    onEvent(event)
+                try await RequestUsageTrace.$answerID.withValue(answerID) {
+                    try await streamModel(request, provider: provider, subscriptionModel: subscriptionModel, effort: subscriptionEffort,
+                                          colabOptions: settings(for: thread).colabOptions, summary: provider == .chatGPT,
+                                          nativeWebSearch: nativeWebSearch && !last,
+                                          nativeImageGeneration: nativeImageGeneration && round == 0,
+                                          onProgress: onProgress, onRestart: {
+                        buffer.reset()
+                        self.restartColabOutput(threadID: threadID, messageID: answerID, content: prefixContent, reasoning: prefixReasoning)
+                    }) { event in
+                        buffer.consume(event)
+                        onEvent(event)
+                    }
                 }
             } catch {
                 storeUsage(TokenUsage.combined(total, buffer.usage), threadID: threadID, answerID: answerID)
@@ -3004,6 +3030,12 @@ final class AppStore: ObservableObject {
         threads[ti].messages[mi].searchUsage = TokenUsage.combined(threads[ti].messages[mi].searchUsage, result.usage)
     }
 
+    private func beginRequest(threadID: UUID, answerID: UUID) {
+        guard let ti = threads.firstIndex(where: { $0.id == threadID }),
+              let mi = threads[ti].messages.firstIndex(where: { $0.id == answerID }) else { return }
+        threads[ti].messages[mi].lastRequestUsage = nil
+    }
+
     private func storeUsage(_ usage: TokenUsage?, threadID: UUID, answerID: UUID) {
         guard let usage, let ti = threads.firstIndex(where: { $0.id == threadID }),
               let mi = threads[ti].messages.firstIndex(where: { $0.id == answerID }) else { return }
@@ -3177,7 +3209,7 @@ final class AppStore: ObservableObject {
         flushPending()
         guard let ti = threads.firstIndex(where: { $0.id == threadID }),
               let mi = threads[ti].messages.firstIndex(where: { $0.id == messageID }) else { return }
-        if let usage = event.usage { threads[ti].messages[mi].usage = usage }
+        if let usage = event.usage { threads[ti].messages[mi].lastRequestUsage = usage }
         if let reason = event.finishReason {
             switch reason {
             case "length": threads[ti].messages[mi].note = "达到本次输出上限。可在设置里提高上限后重新生成。"

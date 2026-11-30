@@ -338,13 +338,6 @@ private struct TranscriptGeometry: Equatable {
     }
 }
 
-private struct ContextUsageSnapshot {
-    let ratio: Double
-    let estimatedTokens: Int
-    let messageCount: Int
-    let cacheHitRate: Int?
-}
-
 @MainActor
 struct ChatScreen: View {
     @EnvironmentObject private var store: AppStore
@@ -381,7 +374,7 @@ struct ChatScreen: View {
     }
     @State private var scrollUIState = ChatScrollUIState()
     @State private var timeReveal = SwipeTimeRevealModel()
-    @State private var cachedContext: ContextUsageSnapshot?
+    @State private var cachedContext: String?
     @State private var choosingFiles = false
     @State private var choosingPhotos = false
     @State private var fileImportTask: Task<Void, Never>?
@@ -626,25 +619,8 @@ struct ChatScreen: View {
         lastPushedDraft = localDraft
     }
     private func refreshContextStats() {
-        guard let thread = store.activeThread, !thread.messages.isEmpty else {
-            cachedContext = nil
-            return
-        }
-        let stats = ChatRequest.estimateContextUsage(
-            settings: store.activeChatSettings,
-            messages: thread.messages
-        )
-        let lastUsage = thread.messages.last(where: { $0.role == .assistant && $0.usage != nil })?.usage
-        let cacheHitRate: Int? = {
-            guard let u = lastUsage, u.promptTokens > 0, u.cachedTokens > 0 else { return nil }
-            return Int(round(Double(u.cachedTokens) / Double(u.promptTokens) * 100))
-        }()
-        cachedContext = ContextUsageSnapshot(
-            ratio: stats.ratio,
-            estimatedTokens: stats.estimatedTokens,
-            messageCount: stats.messageCount,
-            cacheHitRate: cacheHitRate
-        )
+        let answer = store.activeThread?.messages.last { $0.role == .assistant }
+        cachedContext = answer?.requestUsageSummary
     }
 
     private var effectiveBottomObstruction: CGFloat {
@@ -1838,14 +1814,7 @@ struct ChatScreen: View {
 
     /// One line for the 「⋯」 menu: context share, rough size and cache hit rate of the last answer.
     private var contextSummaryText: String? {
-        guard let stats = cachedContext, stats.messageCount >= 2 else { return nil }
-        let pct = max(1, Int(round(stats.ratio * 100)))
-        let size = stats.estimatedTokens >= 1000
-            ? String(format: "%.1fk", Double(stats.estimatedTokens) / 1000.0)
-            : "\(stats.estimatedTokens)"
-        var line = "上下文 \(pct)% · 约 \(size) Tokens"
-        if let hit = stats.cacheHitRate { line += " · 缓存 \(hit)%" }
-        return line
+        cachedContext
     }
 
     /// What you have typed after 「/」, up to the first space.

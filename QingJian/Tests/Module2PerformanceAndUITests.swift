@@ -90,7 +90,8 @@ final class Module2PerformanceAndUITests: XCTestCase {
 
     func testEstimateContextUsageUsesRealPromptTokensAndProviderCeiling() {
         var assistant = ChatMessage(role: .assistant, content: "一段简短回答")
-        assistant.usage = TokenUsage(promptTokens: 12_000, completionTokens: 200, cachedTokens: 8_000)
+        assistant.usage = TokenUsage(promptTokens: 298_200, completionTokens: 700, cachedTokens: 26_838)
+        assistant.lastRequestUsage = TokenUsage(promptTokens: 12_000, completionTokens: 200, cachedTokens: 8_000)
         let messages = [
             ChatMessage(role: .user, content: "第一问"),
             assistant
@@ -98,11 +99,41 @@ final class Module2PerformanceAndUITests: XCTestCase {
         var colabSettings = AppSettings()
         colabSettings.provider = .colab
         let colabStats = ChatRequest.estimateContextUsage(settings: colabSettings, messages: messages)
-        XCTAssertGreaterThanOrEqual(colabStats.estimatedTokens, 12_000)
+        XCTAssertEqual(colabStats.estimatedTokens, 12_000)
+        XCTAssertTrue(assistant.requestUsageSummary?.contains("缓存 67%") == true)
+        assistant.lastRequestUsage = nil
+        XCTAssertTrue(assistant.requestUsageSummary?.contains("单次输入未记录") == true)
 
         var dsSettings = AppSettings()
         dsSettings.provider = .deepSeek
         let dsStats = ChatRequest.estimateContextUsage(settings: dsSettings, messages: messages)
         XCTAssertGreaterThan(colabStats.ratio, dsStats.ratio, "16k Colab ceiling should report higher saturation than 64k DeepSeek ceiling for identical 12k prompt tokens")
+    }
+
+    func testRequestTraceCountsWireCategoriesWithoutSavingPrivateText() throws {
+        let secret = "PRIVATE-project-fixture"
+        let row = RequestUsageTrace.measure([
+            "model": "test", "instructions": "abc" + secret,
+            "tools": [["type": "web_search"]],
+            "input": [
+                ["role": "user", "content": "old"],
+                ["role": "assistant", "content": "answer"],
+                ["role": "user", "content": [["type": "input_text", "text": "now"], ["type": "input_image", "image_url": secret]]],
+                ["type": "function_call_output", "output": "reply"],
+                ["type": "reasoning", "encrypted_content": secret]
+            ] as [[String: Any]]
+        ], sources: [secret])
+        XCTAssertEqual(row.bytes["项目资料"], secret.utf8.count)
+        XCTAssertEqual(row.bytes["系统提示"], 3)
+        XCTAssertEqual(row.bytes["历史消息"], 9)
+        XCTAssertEqual(row.bytes["当前输入"], 3)
+        XCTAssertEqual(row.bytes["工具结果"], 5)
+        XCTAssertEqual(row.images, 1)
+        XCTAssertEqual(row.opaqueBytes, secret.utf8.count)
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(row), as: UTF8.self).contains(secret))
+        let missing = try JSONDecoder().decode(TokenUsage.self, from: Data(#"{"prompt_tokens":10,"completion_tokens":1}"#.utf8))
+        XCTAssertFalse(missing.cacheReported)
+        let zero = TokenUsage(promptTokens: 10, completionTokens: 1, cachedTokens: 0)
+        XCTAssertTrue(zero.cacheReported)
     }
 }

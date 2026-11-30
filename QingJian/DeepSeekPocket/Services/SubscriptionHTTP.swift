@@ -99,6 +99,7 @@ final class SubscriptionHTTP: @unchecked Sendable {
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        let deliver = RequestUsageTrace.observing(request.httpBody, onEvent)
         let start = ProcessInfo.processInfo.systemUptime
         var last = start
         var progress = ChatStreamProgress(phase: .connecting, elapsedSeconds: 0, receivedBytes: 0, httpStatus: nil)
@@ -129,11 +130,11 @@ final class SubscriptionHTTP: @unchecked Sendable {
                     await onProgress(progress)
                     last = now
                 }
-                await onEvent(event)
+                await deliver(event)
                 if event.isDone { break }
             }
         }
-        if !decoder.completed, let event = try decoder.finish() { await onEvent(event) }
+        if !decoder.completed, let event = try decoder.finish() { await deliver(event) }
         try Task.checkCancellation()
         guard decoder.completed else { throw SubscriptionError.incomplete }
         progress.phase = .complete; progress.elapsedSeconds = Int(ProcessInfo.processInfo.systemUptime - start)

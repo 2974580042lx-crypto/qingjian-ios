@@ -110,8 +110,9 @@ final class ColabClient: @unchecked Sendable {
         defer { session.invalidateAndCancel() }
         do {
             let body = try await payload(original, options: options, base: base, session: session)
+            let deliver = RequestUsageTrace.observing(try? JSONSerialization.data(withJSONObject: body), onEvent)
             if try await supportsRecovery(base: base, session: session) {
-                try await recoverableStream(body, base: base, onProgress: onProgress, onEvent: onEvent)
+                try await recoverableStream(body, base: base, onProgress: onProgress, onEvent: deliver)
                 return
             }
             var request = try request(base.appendingPathComponent("chat/completions"), body: body)
@@ -146,18 +147,18 @@ final class ColabClient: @unchecked Sendable {
                 if !event.content.isEmpty { progress.phase = .answering }
                 else if !event.reasoning.isEmpty && progress.phase != .answering { progress.phase = .thinking }
                 if progress.phase != previousPhase { await onProgress?(progress) }
-                await onEvent(event)
+                await deliver(event)
                 finished = finished || raw.finishReason != nil
                 if raw.isDone { done = true; break }
             }
             if !done, let trailing = try decoder.finish() {
-                await onEvent(parser.consume(trailing, finish: true))
+                await deliver(parser.consume(trailing, finish: true))
                 done = trailing.isDone
                 finished = finished || trailing.finishReason != nil
             }
             try Task.checkCancellation()
             guard done || finished else { throw ColabError.offline }
-            await onEvent(parser.consume(StreamEvent(), finish: true))
+            await deliver(parser.consume(StreamEvent(), finish: true))
             progress.phase = .complete
             await onProgress?(progress)
         } catch {

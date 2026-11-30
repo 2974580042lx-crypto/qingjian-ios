@@ -55,6 +55,7 @@ final class DeepSeekClient: @unchecked Sendable {
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.setValue("Bearer \(cleanKey)", forHTTPHeaderField: "Authorization")
         request.httpBody = try JSONEncoder().encode(payload)
+        let deliver = RequestUsageTrace.observing(request.httpBody, onEvent)
         let started = ProcessInfo.processInfo.systemUptime
         var lastProgress = started
         var progress = ChatStreamProgress(phase: .connecting, elapsedSeconds: 0, receivedBytes: 0, httpStatus: nil)
@@ -89,11 +90,11 @@ final class DeepSeekClient: @unchecked Sendable {
                     progress.elapsedSeconds = Int(now - started)
                     await onProgress?(progress)
                 }
-                await onEvent(event)
+                await deliver(event)
                 if event.isDone { done = true; break }
             }
             if !done, let trailing = try decoder.finish() {
-                await onEvent(trailing)
+                await deliver(trailing)
                 done = trailing.isDone
             }
             try Task.checkCancellation()

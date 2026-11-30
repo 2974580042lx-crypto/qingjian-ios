@@ -126,6 +126,9 @@ struct SettingsView: View {
                     NavigationLink { DeferredUsageDetailsView() } label: {
                         settingsRow("用量明细", symbol: "chart.bar")
                     }
+                    NavigationLink { RequestUsageDebugView() } label: {
+                        settingsRow("请求用量调试", symbol: "list.bullet.rectangle")
+                    }
                     NavigationLink { dataPage } label: {
                         settingsRow("备份与数据", symbol: "externaldrive")
                     }
@@ -1104,5 +1107,35 @@ private struct DeferredUsageDetailsView: View {
     @EnvironmentObject private var store: AppStore
     var body: some View {
         UsageDetailsView(ledger: store.enrichedUsageLedger)
+    }
+}
+
+private struct RequestUsageDebugView: View {
+    @AppStorage(RequestUsageTrace.enabledKey) private var enabled = false
+    @State private var entries: [RequestUsageTrace.Row] = []
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("记录每次模型请求", isOn: $enabled)
+            } footer: {
+                Text("仅保留最近 64 次的计数。分项按 UTF-8 字节数 ÷ 3 向上取整估算，图片和不透明数据单列。实际输入与命中按服务端回执显示。")
+            }
+            Section {
+                Button("刷新记录") { entries = RequestUsageTrace.rows() }
+                if !entries.isEmpty {
+                    ShareLink(item: entries.map(\.summary).joined(separator: "\n\n")) { Text("导出计数") }
+                    Button("清空调试记录", role: .destructive) {
+                        RequestUsageTrace.clear()
+                        entries = []
+                    }
+                }
+            }
+            ForEach(entries.reversed()) { row in
+                Text(row.summary).font(.caption.monospacedDigit()).textSelection(.enabled)
+            }
+        }
+        .navigationTitle("请求用量调试")
+        .onAppear { entries = RequestUsageTrace.rows() }
     }
 }
