@@ -292,7 +292,7 @@ struct FileToolRunner: Sendable {
     // MARK: The folder
 
     private func list(_ folder: String) throws -> FileToolResult {
-        guard let directory = SermoFiles.resolve(folder, in: root) else { throw FileToolError.badPath(folder) }
+        guard let directory = try? WorkspaceReaderTools.resolve(folder, root: root) else { throw FileToolError.badPath(folder) }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory), isDirectory.boolValue else {
             throw FileToolError.notFound(folder)
@@ -300,7 +300,7 @@ struct FileToolRunner: Sendable {
         let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey]
         let items = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys,
                                                                 options: [.skipsHiddenFiles])
-        let dated = items.map { item -> (URL, Date) in
+        let dated = items.filter { (try? FileManager.default.destinationOfSymbolicLink(atPath: $0.path)) == nil }.map { item -> (URL, Date) in
             let date = (try? item.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
             return (item, date)
         }.sorted { $0.1 > $1.1 }
@@ -325,7 +325,7 @@ struct FileToolRunner: Sendable {
     }
 
     private func existing(_ path: String) throws -> URL {
-        guard let url = SermoFiles.resolve(path, in: root) else { throw FileToolError.badPath(path) }
+        guard let url = try? WorkspaceReaderTools.resolve(path, root: root) else { throw FileToolError.badPath(path) }
         guard url.standardizedFileURL.path != root.standardizedFileURL.path,
               FileManager.default.fileExists(atPath: url.path) else { throw FileToolError.notFound(path) }
         return url
@@ -383,6 +383,7 @@ struct FileToolRunner: Sendable {
                                                         options: [.skipsHiddenFiles])
             var inside: [URL] = []
             while let next = walker?.nextObject() as? URL {
+                guard (try? FileManager.default.destinationOfSymbolicLink(atPath: next.path)) == nil else { continue }
                 if (try? next.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true { inside.append(next) }
             }
             inside.sort { $0.path.localizedStandardCompare($1.path) == .orderedAscending }

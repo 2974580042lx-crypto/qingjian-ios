@@ -3033,7 +3033,7 @@ struct MessageView: View, Equatable {
                                        foregroundWork: agentRecord?.isActive != true && !awaitingApproval && !paused)
                 } else {
                     let isEmptyFailure = message.state == .failed && message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    if isEmptyFailure {
+                    if isEmptyFailure && !canContinue {
                         if isLast {
                             HStack(spacing: Space.m) {
                                 Button { regenerate() } label: {

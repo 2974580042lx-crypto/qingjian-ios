@@ -241,6 +241,14 @@ struct ProjectMemoryItemEditor: View {
     private var clean: String { ProjectMemoryBook.clean(text) }
 
     var body: some View {
+        if store.isLocked(projectID) || (item.map { !store.visibleMemory($0, in: projectID) } ?? false) {
+            Text("这条记忆暂不可访问。")
+        } else {
+            editor
+        }
+    }
+
+    private var editor: some View {
         NavigationStack {
             Form {
                 Section {

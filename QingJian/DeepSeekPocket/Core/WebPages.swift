@@ -26,7 +26,7 @@ enum WebText {
     /// Readable text from HTML: the <article> or <main> part when there is one,
     /// without scripts, styles and markup, blank runs collapsed, cut to `limit` characters.
     static func extract(html raw: String, limit: Int = 4000) -> String {
-        var html = String(raw.prefix(1_500_000))
+        var html = limit >= 1_500_000 ? raw : String(raw.prefix(1_500_000))
         for tag in ["script", "style", "noscript", "svg", "template", "iframe"] {
             html = replace(html, "<\(tag)\\b[^>]*>.*?</\(tag)>", with: " ")
         }
@@ -326,7 +326,8 @@ final class WebPageReader: Sendable {
               (200..<300).contains(http.statusCode) else {
             return nil
         }
-        return try? WebFetchProtocol.parse(Data(data.prefix(Self.byteLimit)), limit: limit)
+        guard data.count <= Self.byteLimit else { return nil }
+        return try? WebFetchProtocol.parse(data, limit: limit)
     }
 
     private func fetchGitHubAPI(_ url: URL, accept: String = "application/vnd.github+json", session: URLSession) async -> (Int, Data)? {

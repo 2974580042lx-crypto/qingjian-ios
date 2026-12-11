@@ -120,7 +120,7 @@ struct ProjectWorkspaceSheet: View {
             }
             .environment(\.chatZoomSpace, deliverableZoom)
         .sheet(item: $selectedDeliverable) { item in
-                DeliverableDetailSheet(deliverable: item) { target in
+                DeliverableDetailSheet(deliverable: item, workspaceProjectID: projectID) { target in
                     selectedDeliverable = nil
                     dismiss()
                     onReviseDeliverable?(target)
@@ -199,7 +199,7 @@ struct ProjectWorkspaceSheet: View {
                         .listRowSeparator(.hidden)
                         .swipeActions(edge: .trailing) {
                             Button("删除", role: .destructive) {
-                                store.deleteDeliverable(item.id)
+                                store.deleteDeliverable(item.id, workspaceProjectID: projectID)
                             }
                         }
                     }

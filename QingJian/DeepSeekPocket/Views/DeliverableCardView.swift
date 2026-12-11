@@ -116,6 +116,7 @@ struct DeliverableDetailSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let initialDeliverable: ProjectDeliverable
+    let workspaceProjectID: UUID?
     var onReviseInChat: ((ProjectDeliverable) -> Void)? = nil
 
     @State private var selectedID: UUID
@@ -133,14 +134,15 @@ struct DeliverableDetailSheet: View {
         var id: String { rawValue }
     }
 
-    init(deliverable: ProjectDeliverable, onReviseInChat: ((ProjectDeliverable) -> Void)? = nil) {
+    init(deliverable: ProjectDeliverable, workspaceProjectID: UUID? = nil, onReviseInChat: ((ProjectDeliverable) -> Void)? = nil) {
         self.initialDeliverable = deliverable
+        self.workspaceProjectID = workspaceProjectID
         self.onReviseInChat = onReviseInChat
         _selectedID = State(initialValue: deliverable.id)
     }
 
     private var versions: [ProjectDeliverable] {
-        let group = store.deliverableVersions(inGroup: initialDeliverable.groupID)
+        let group = store.deliverableVersions(inGroup: initialDeliverable.groupID, workspaceProjectID: workspaceProjectID)
         return group.isEmpty ? [initialDeliverable] : group
     }
 
@@ -156,7 +158,7 @@ struct DeliverableDetailSheet: View {
     }
 
     var body: some View {
-        if store.canAccessDeliverable(initialDeliverable) {
+        if store.canAccessDeliverable(initialDeliverable, workspaceProjectID: workspaceProjectID) {
             pickerContent.systemPickerHost(systemPickers)
         } else {
             Text("请在成果所属的项目或会话中打开。")
@@ -199,7 +201,7 @@ struct DeliverableDetailSheet: View {
                     .accessibilityLabel("存储到文件 App")
 
                     Button {
-                        if let url = store.exportableDeliverableURL(for: activeItem) {
+                        if let url = store.exportableDeliverableURL(for: activeItem, workspaceProjectID: workspaceProjectID) {
                             shareURL = url
                         }
                     } label: {
@@ -298,18 +300,18 @@ struct DeliverableDetailSheet: View {
                     fallbackTextScroll(title: "暂未能载入系统预览，下方显示已提取的文字版本：", text: activeItem.sourcePreview)
                 }
             case .html:
-                let html = store.deliverableTextContent(for: activeItem)
+                let html = store.deliverableTextContent(for: activeItem, workspaceProjectID: workspaceProjectID)
                 HTMLWebView(html: HTMLPreviewHelper.wrappedHTML(code: html, language: "html"), reloadToken: reloadToken)
                     .ignoresSafeArea(edges: .bottom)
             case .md:
-                let text = store.deliverableTextContent(for: activeItem)
+                let text = store.deliverableTextContent(for: activeItem, workspaceProjectID: workspaceProjectID)
                 ScrollView {
                     MarkdownAnswer(content: text, expandsWidth: true)
                         .padding(.horizontal, 18)
                         .padding(.vertical, Space.l)
                 }
             case .txt, .csv:
-                let text = store.deliverableTextContent(for: activeItem)
+                let text = store.deliverableTextContent(for: activeItem, workspaceProjectID: workspaceProjectID)
                 ScrollView {
                     Text(text)
                         .font(.system(size: 14.5, design: activeItem.format == .csv ? .monospaced : .default))
@@ -320,7 +322,7 @@ struct DeliverableDetailSheet: View {
                 }
             }
         } else {
-            let raw = isBinaryDocument ? activeItem.sourcePreview : store.deliverableTextContent(for: activeItem)
+            let raw = isBinaryDocument ? activeItem.sourcePreview : store.deliverableTextContent(for: activeItem, workspaceProjectID: workspaceProjectID)
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
@@ -407,12 +409,12 @@ struct DeliverableDetailSheet: View {
 
     private func refreshPreviewURL() {
         cleanupTempPreview()
-        previewURL = store.exportableDeliverableURL(for: activeItem)
+        previewURL = store.exportableDeliverableURL(for: activeItem, workspaceProjectID: workspaceProjectID)
         previewReady = true
     }
 
     private func saveToFiles() {
-        guard let url = store.exportableDeliverableURL(for: activeItem) else {
+        guard let url = store.exportableDeliverableURL(for: activeItem, workspaceProjectID: workspaceProjectID) else {
             statusBanner = "找不到该成果文件，可能已被清理。"
             return
         }

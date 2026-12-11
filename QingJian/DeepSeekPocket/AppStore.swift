@@ -579,7 +579,10 @@ final class AppStore: ObservableObject {
         return (try? projectLibrary.search(projectID: projectID, query: query, limit: limit)) ?? []
     }
 
-    func canAccessDeliverable(_ item: ProjectDeliverable) -> Bool {
+    func canAccessDeliverable(_ item: ProjectDeliverable, workspaceProjectID: UUID? = nil) -> Bool {
+        if let id = workspaceProjectID {
+            return project(id) != nil && !isLocked(id) && item.belongs(to: id, thread: nil)
+        }
         guard let thread = activeThread, !isHidden(thread),
               item.belongs(to: thread.projectID, thread: thread.id) else { return false }
         return thread.projectID == nil || project(thread.projectID) != nil
@@ -587,7 +590,7 @@ final class AppStore: ObservableObject {
 
     func deliverables(forMessage messageID: UUID) -> [ProjectDeliverable] {
         _ = workspaceRevision
-        return deliverables.deliverables(forMessage: messageID).filter(canAccessDeliverable)
+        return deliverables.deliverables(forMessage: messageID).filter { canAccessDeliverable($0) }
     }
 
     func savedFiles(forMessage messageID: UUID) -> [SavedFile] {
@@ -606,19 +609,19 @@ final class AppStore: ObservableObject {
         return deliverables.latestDeliverablesByGroup(projectID: projectID, threadID: threadID)
     }
 
-    func deliverableVersions(inGroup groupID: UUID) -> [ProjectDeliverable] {
+    func deliverableVersions(inGroup groupID: UUID, workspaceProjectID: UUID? = nil) -> [ProjectDeliverable] {
         _ = workspaceRevision
-        return deliverables.versions(inGroup: groupID).filter(canAccessDeliverable)
+        return deliverables.versions(inGroup: groupID).filter { canAccessDeliverable($0, workspaceProjectID: workspaceProjectID) }
     }
 
-    func deleteDeliverable(_ id: UUID) {
-        guard let item = deliverables.deliverable(by: id), canAccessDeliverable(item) else { return }
+    func deleteDeliverable(_ id: UUID, workspaceProjectID: UUID? = nil) {
+        guard let item = deliverables.deliverable(by: id), canAccessDeliverable(item, workspaceProjectID: workspaceProjectID) else { return }
         deliverables.deleteDeliverable(id)
         workspaceRevision += 1
     }
 
-    func deliverableTextContent(for item: ProjectDeliverable) -> String {
-        guard canAccessDeliverable(item) else { return "" }
+    func deliverableTextContent(for item: ProjectDeliverable, workspaceProjectID: UUID? = nil) -> String {
+        guard canAccessDeliverable(item, workspaceProjectID: workspaceProjectID) else { return "" }
         let url = deliverables.fileURL(for: item)
         if let data = try? Data(contentsOf: url), let decoded = String(data: data, encoding: .utf8), !decoded.isEmpty {
             return decoded
@@ -628,8 +631,8 @@ final class AppStore: ObservableObject {
 
     /// Creates a clean temporary copy using the deliverable's human-readable `fileName`
     /// so iOS QuickLook preview titles and Share/Word/WPS handoff show the real filename.
-    func exportableDeliverableURL(for item: ProjectDeliverable) -> URL? {
-        guard canAccessDeliverable(item) else { return nil }
+    func exportableDeliverableURL(for item: ProjectDeliverable, workspaceProjectID: UUID? = nil) -> URL? {
+        guard canAccessDeliverable(item, workspaceProjectID: workspaceProjectID) else { return nil }
         let source = deliverables.fileURL(for: item)
         guard FileManager.default.fileExists(atPath: source.path) else { return nil }
         let safeDir = FileManager.default.temporaryDirectory
@@ -986,7 +989,7 @@ final class AppStore: ObservableObject {
         if !threads.contains(where: { $0.id == activeThreadID }) { activeThreadID = threads.first?.id }
     }
 
-    private func applyLoadedSnapshot(_ snapshot: AppSnapshot) {
+    private func applyLoadedSnapshot(_ snapshot: AppSnapshot, recoverDraft: Bool = true) {
         settings = snapshot.settings.migratingDefaultContext().validated()
         threads = snapshot.threads
         activeThreadID = snapshot.activeThreadID
@@ -1000,7 +1003,7 @@ final class AppStore: ObservableObject {
         for ti in threads.indices where threads[ti].projectID.map({ !known.contains($0) }) ?? false {
             threads[ti].projectID = nil
         }
-        if let draft = StreamingDraftRecovery.load(),
+        if recoverDraft, let draft = StreamingDraftRecovery.load(),
            let ti = threads.firstIndex(where: { $0.id == draft.threadID }),
            let mi = threads[ti].messages.firstIndex(where: { $0.id == draft.messageID }) {
             var recoveredNewer = false
@@ -1412,7 +1415,10 @@ final class AppStore: ObservableObject {
                 return project.systemPrompt(resolving: variables, instructionsOverride: thread.systemPromptPreset?.content,
                                             memoryBlock: memoryBlock)
             }
-            return project.systemPrompt(resolving: variables, instructionsOverride: thread.systemPromptPreset?.content)
+            guard !isLocked(project.id) else { return "" }
+            let items = project.currentMemoryItems.filter { visibleMemory($0, in: project.id) }
+            return project.systemPrompt(resolving: variables, instructionsOverride: thread.systemPromptPreset?.content,
+                                        memoryBlock: ProjectMemoryBook.alwaysBlock(ProjectMemoryBook.select(items, query: "", now: variables.now).always))
         }
         let prompt = PromptVariables.apply(thread.systemPromptPreset?.content ?? settings.systemPrompt, variables)
         guard thread.keepsOutOfMemory != true, !isPureRoleplay(thread),
@@ -1474,6 +1480,14 @@ final class AppStore: ObservableObject {
         var family = Set<UUID>()
         for id in ids { family.formUnion(ConversationHistory.memberIDs(for: id, in: threads)) }
         guard !family.isEmpty else { return }
+        if let active = generatingThreadID, family.contains(active) {
+            errorMessage = "请先停止生成，再移动这条对话。"
+            return
+        }
+        if let pending = PendingBackgroundResponseStore.load(), family.contains(pending.threadID) {
+            errorMessage = "请先同步或取消云端任务，再移动这条对话。"
+            return
+        }
         if suggestingThreadID.map({ family.contains($0) }) ?? false { cancelReplySuggestions() }
         let old = threads
         for i in threads.indices where family.contains(threads[i].id) { threads[i].projectID = projectID }
@@ -1492,7 +1506,7 @@ final class AppStore: ObservableObject {
     // Called when the app leaves the foreground: lock projects again and always detach from any locked page,
     // even if a response is still streaming in the background on its own threadID.
     func relockProjects() {
-        updateMemory(leaving: activeThreadID)
+        if project(activeThread?.projectID)?.isLocked != true { updateMemory(leaving: activeThreadID) }
         guard !unlockedProjectIDs.isEmpty else { return }
         unlockedProjectIDs.removeAll()
         for i in threads.indices where threads[i].memorySnapshot != nil || threads[i].memorySnapshotAt != nil {
@@ -1500,6 +1514,10 @@ final class AppStore: ObservableObject {
             threads[i].memorySnapshotAt = nil
         }
         if let id = memorizingProjectID, isLocked(id) { memoryTask?.cancel() }
+        if let id = generatingThreadID, let owner = threads.first(where: { $0.id == id }), isHidden(owner) {
+            backgroundRecoveryTask?.cancel()
+            cancelLocalGeneration()
+        }
         if let thread = activeThread, isHidden(thread) {
             if let empty = sortedThreads.first(where: { $0.messages.isEmpty && ($0.draft ?? "").isEmpty && $0.projectID == nil }) {
                 activeThreadID = empty.id
@@ -2009,7 +2027,6 @@ final class AppStore: ObservableObject {
         catch { translationIssue = (threadID, messageID, error.localizedDescription); return }
         translatingThreadID = threadID
         translatingMessageID = messageID
-        let key = apiKey
         translationTask = Task { [weak self] in
             guard let self else { return }
             defer {
@@ -2171,7 +2188,7 @@ final class AppStore: ObservableObject {
         let requestedDeliverable = DocumentDeliverableRouter.detectExplicitRequest(in: searchQuery)
         let hasProjectDocs = chatProject.map { projectLibrary.hasDatabase(for: $0.id) || !$0.documents.isEmpty } ?? false
         if canRunTools {
-            if let proj = chatProject, hasProjectDocs {
+            if chatProject != nil, hasProjectDocs {
                 specs += ProjectLibraryTools.specs
                 notes.append(ProjectLibraryTools.systemNote)
             }
@@ -2187,6 +2204,9 @@ final class AppStore: ObservableObject {
             specs += FileTools.workspaceSpecs
             if useWeb { specs += FileTools.downloadSpecs }
             notes.append(FileTools.systemNote)
+            if chatProject != nil {
+                notes.append("当前项目的下载、缓存和导入附件仅存于项目私有工作区。请从聊天文件卡片分享或导出，不能直接在系统下载目录找到。")
+            }
         } else if let requestedDeliverable {
             let reason: DeliverableToolsUnavailableReason
             if pureRP {
@@ -2393,7 +2413,12 @@ final class AppStore: ObservableObject {
         toolRoundState = restored ?? ToolRoundState(model: settings.model, thinking: settings.thinkingEnabled,
             effort: settings.effort, subscriptionEffort: subscriptionEffort, outputLimit: settings.maxOutputTokens,
             expected: canRunTools ? requestedDeliverable : nil)
-        if recoveredEvents == nil == nil { countedUsageBeforeContinuation = continuing?.usage }
+        if recoveredEvents == nil {
+            countedUsageBeforeContinuation = continuing?.usage
+            // A manual continuation is a new request, not a replay of the stopped tool round.
+            toolRoundState.completed.removeAll()
+            toolRoundState.remainingRounds = ToolLoop.maxRounds
+        }
         pendingRenderedPageImages.removeAll()
         progressTracker.startedAt = Date()
         live.begin(messageID: answerID, startedAt: progressTracker.startedAt)
@@ -2923,7 +2948,8 @@ final class AppStore: ObservableObject {
                                                     threadID: threadID, answerID: answerID)
                 activity.title = outcome.title
                 activity.detail = outcome.detail
-                result = outcome.output
+                result = originalProject == nil || outcome.saved.isEmpty ? outcome.output :
+                    "已保存到项目私有工作区，可从文件卡片导出。\n" + outcome.saved.map(\.lastPathComponent).joined(separator: "\n")
             } else {
                 result = try await tool.perform()
             }
@@ -3163,7 +3189,7 @@ final class AppStore: ObservableObject {
                 case .search(let query):
                     if channel == .nativeChatGPT, subReady, let self, WebText.extractURLs(from: query).isEmpty {
                         let result = try await self.subscription.quickWebSearch(query: query, model: subModel)
-                        await self.noteSearch(result, threadID: threadID, answerID: answerID, provider: .chatGPT)
+                        self.noteSearch(result, threadID: threadID, answerID: answerID, provider: .chatGPT)
                         return result.context
                     }
                     if (channel == .directLinksOnly || key.isEmpty) && WebText.extractURLs(from: query).isEmpty {
@@ -3174,7 +3200,7 @@ final class AppStore: ObservableObject {
                         key: channel == .directLinksOnly ? "" : key,
                         githubToken: ghToken
                     )
-                    await self?.noteSearch(result, threadID: threadID, answerID: answerID)
+                    self?.noteSearch(result, threadID: threadID, answerID: answerID)
                     return result.context
                 case .read(let address):
                     guard let url = URL(string: address) else { throw WebPageError.notAllowed }
@@ -3228,8 +3254,9 @@ final class AppStore: ObservableObject {
             }
         }
         let outcome = try await files { [weak self] progress in
+            guard let store = self else { return }
             await MainActor.run {
-                guard gate.open, let store = self else { return }
+                guard gate.open else { return }
                 guard store.fileWork.accept(progress, for: step.id) else { return }
                 let phase = progress.clearsFraction ? "packing" : (progress.fraction == nil ? "preparing" : "transfer")
                 if gate.phase != phase {
@@ -3383,7 +3410,7 @@ final class AppStore: ObservableObject {
         threads.contains(where: { !$0.messages.isEmpty }) ||
             !usage.days.isEmpty ||
             !systemPromptPresets.isEmpty ||
-            !deliverables.allDeliverables().isEmpty ||
+            !deliverables.allDeliverables().isEmpty || !globalMemoryStore.payload.items.isEmpty ||
             operationManual.hasUserChanges ||
             projects.contains(where: { $0.studySubject == nil && $0.id != AppManual.projectID })
     }
@@ -3583,6 +3610,7 @@ final class AppStore: ObservableObject {
               let ti = threads.firstIndex(where: { $0.id == generatingThreadID }),
               let mi = threads[ti].messages.firstIndex(where: { $0.id == id }) else { return }
         live.isDirty = false
+        threads[ti].messages[mi].interruptedRound = toolRoundState
         threads[ti].messages[mi].content = live.content
         threads[ti].messages[mi].reasoning = live.reasoning
         if let seconds = live.thinkingSeconds { threads[ti].messages[mi].thinkingSeconds = seconds }
@@ -3592,6 +3620,7 @@ final class AppStore: ObservableObject {
         if let id = live.messageID,
            let ti = overlaidThreads.firstIndex(where: { $0.id == generatingThreadID }),
            let mi = overlaidThreads[ti].messages.firstIndex(where: { $0.id == id }) {
+            overlaidThreads[ti].messages[mi].interruptedRound = toolRoundState
             overlaidThreads[ti].messages[mi].content = live.content
             overlaidThreads[ti].messages[mi].reasoning = live.reasoning
             if let seconds = live.thinkingSeconds { overlaidThreads[ti].messages[mi].thinkingSeconds = seconds }
@@ -3643,7 +3672,7 @@ final class AppStore: ObservableObject {
                 recordUsage(unrecorded, model: answer.model, at: progressTracker.startedAt, provider: answer.provider)
             }
         }
-        if let note { threads[ti].messages[mi].note = note }
+        if let note { threads[ti].messages[mi].note = sanitized(note) }
         let hasGeneratedImages = !(generatedImages[messageID]?.isEmpty ?? true)
         if state == .complete && threads[ti].messages[mi].content.isEmpty && !hasGeneratedImages {
             threads[ti].messages[mi].state = .failed
@@ -3717,7 +3746,6 @@ final class AppStore: ObservableObject {
         suggestionRequestID = requestID
         suggestingThreadID = threadID
         suggestingMessageID = messageID
-        let key = apiKey
         suggestionTask = Task { [weak self] in
             guard let self else { return }
             defer {
@@ -3842,7 +3870,8 @@ final class AppStore: ObservableObject {
     /// Saves the memory edited as text: kept lines keep their entry, the rest is logged as one
     /// change you can undo.
     func setMemory(_ text: String?, for projectID: UUID) -> Bool {
-        guard var project = project(projectID) else { return false }
+        guard !isLocked(projectID), var project = project(projectID),
+              project.currentMemoryItems.allSatisfy({ visibleMemory($0, in: projectID) }) else { return false }
         _ = project.migrateMemoryIfNeeded()
         let clean = String((text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(ChatProject.memoryCharacterLimit))
         let result = ProjectMemoryBook.reconcile(project.currentMemoryItems, with: clean, byUser: true)
@@ -3864,7 +3893,13 @@ final class AppStore: ObservableObject {
             errorMessage = "请先在设置中配置可用的模型服务后再浓缩对话。"
             return
         }
-        let proj = project(thread.projectID)
+        guard !isHidden(thread) else { return }
+        var proj = project(thread.projectID)
+        if let current = proj {
+            let visible = current.currentMemoryItems.filter { visibleMemory($0, in: current.id) }
+            proj?.memoryItems = visible
+            proj?.memory = ProjectMemoryBook.render(visible)
+        }
         let plan: ProjectMemory.CompactionPlan
         do {
             plan = try ProjectMemory.prepareCompaction(thread: thread, project: proj)
@@ -3897,8 +3932,8 @@ final class AppStore: ObservableObject {
                     self.errorMessage = "浓缩摘要未返回有效内容，原对话保持不变。"
                     return
                 }
-                guard let current = self.threads.first(where: { $0.id == threadID }),
-                      self.threads.count < 2000 else { return }
+                guard let current = self.threads.first(where: { $0.id == threadID }), !self.isHidden(current),
+                      current.projectID == thread.projectID, self.threads.count < 2000 else { return }
                 let cleanTitle = ConversationHistory.displayTitle(for: current, in: self.threads)
                 let compactedThread = ProjectMemory.buildCompactedThread(
                     from: current,
@@ -4275,7 +4310,7 @@ final class AppStore: ObservableObject {
         let oldPrefs = UnifiedBackupCodec.collectPreferences()
         let oldProfile = Self.readCurrentLocalProfile()
         let oldStudyArchive = try? studyMemory?.exportAllStudyData()
-        let oldGlobal = globalMemoryStore.payload, oldUndo = governanceUndoStore.entries
+        let oldGlobal = globalMemoryStore.payload, oldUndo = governanceUndoStore.entries, oldUnlocked = unlockedProjectIDs
         let oldDeliverablesBundle = deliverables.exportBackupBundle()
         var addedImagePaths: [URL] = []
         do {
@@ -4313,7 +4348,7 @@ final class AppStore: ObservableObject {
                 }
                 var incoming = payload.snapshot
                 ChatModelSelection.migrate(&incoming.threads, projects: incoming.projects ?? [], settings: incoming.settings)
-                applyLoadedSnapshot(incoming)
+                applyLoadedSnapshot(incoming, recoverDraft: false)
                 ensureManualProject()
                 initializeStudyMemory(persistIfSeeded: false)
                 if activeThreadID == nil || !threads.contains(where: { $0.id == activeThreadID }) {
@@ -4336,7 +4371,11 @@ final class AppStore: ObservableObject {
                     let ids = Set(oldGlobal.items.map(\.id))
                     let known = Set(oldGlobal.log.map(\.batchID))
                     let changes = oldGlobal.log + incoming.log.filter { !known.contains($0.batchID) }
-                    try globalMemoryStore.replace(GlobalMemoryPayload(items: oldGlobal.items + incoming.items.filter { !ids.contains($0.id) },
+                    let combined = oldGlobal.items + incoming.items.filter { !ids.contains($0.id) }
+                    guard combined.count <= ProjectMemoryItem.countLimit else {
+                        throw ChatError.invalidBackup("合并后全局记忆超出条数上限，已保留本机数据。")
+                    }
+                    try globalMemoryStore.replace(GlobalMemoryPayload(items: combined,
                         log: Array(changes.suffix(ProjectMemoryChange.logLimit))))
                 }
                 if oldProfile == nil, let incomingProfile = payload.localProfile {
@@ -4391,6 +4430,7 @@ final class AppStore: ObservableObject {
                 noticeMessage = "已合并恢复备份中的对话、项目、学习库与图片；恢复前状态已另存安全快照。"
             }
         } catch {
+            unlockedProjectIDs = oldUnlocked
             try? globalMemoryStore.replace(oldGlobal)
             try? governanceUndoStore.replace(oldUndo)
             governanceUndoCount = oldUndo.count

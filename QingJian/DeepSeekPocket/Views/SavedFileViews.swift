@@ -144,7 +144,7 @@ struct SavedFileSheet: View {
                 }
                 if let url {
                     ToolbarItemGroup(placement: .topBarTrailing) {
-                        if let folder = SavedFileLook.folderInFiles(url) {
+                        if file.workspaceProjectID == nil, let folder = SavedFileLook.folderInFiles(url) {
                             Button { openURL(folder) } label: { Image(systemName: "folder") }
                                 .accessibilityLabel("在「文件」中显示")
                         }
@@ -185,7 +185,7 @@ struct SavedFileSheet: View {
                     .background(Ink.seal, in: Capsule())
             }
             .padding(.top, 10)
-            if let folder = SavedFileLook.folderInFiles(url) {
+            if file.workspaceProjectID == nil, let folder = SavedFileLook.folderInFiles(url) {
                 Button("在「文件」中显示") { openURL(folder) }
                     .font(.system(size: 15))
                     .foregroundStyle(Ink.seal)

@@ -399,7 +399,7 @@ struct ProjectPageView: View {
         }
         .environment(\.chatZoomSpace, deliverableZoom)
         .sheet(item: $selectedDeliverable) { item in
-            DeliverableDetailSheet(deliverable: item)
+            DeliverableDetailSheet(deliverable: item, workspaceProjectID: projectID)
                 .environmentObject(store)
                 .zoomDestination(ChatZoomSource.deliverable(item.id), in: deliverableZoom)
         }
@@ -478,14 +478,17 @@ struct ProjectMemoryView: View {
     @State private var draft = ""
     @State private var confirmClear = false
     private var project: ChatProject? { store.isLocked(projectID) ? nil : store.project(projectID) }
-    private var changed: Bool { draft != (project?.memory ?? "") }
+    private var canEditMemory: Bool {
+        project?.currentMemoryItems.allSatisfy { store.visibleMemory($0, in: projectID) } == true
+    }
+    private var changed: Bool { canEditMemory && draft != (project?.memory ?? "") }
     private var overLimit: Bool { draft.count > ChatProject.memoryCharacterLimit }
 
     var body: some View {
         Form {
             Group {
-            if project == nil {
-                Text("项目已上锁或不存在，请返回后重新打开。").foregroundStyle(Ink.ink3)
+            if !canEditMemory {
+                Text("有记忆来源当前不可访问，请在记忆条目页查看可用内容。").foregroundStyle(Ink.ink3)
             } else {
             Section {
                 TextEditor(text: $draft).frame(minHeight: 260).font(TypeScale.serif(15)).scrollContentBackground(.hidden)
@@ -523,10 +526,10 @@ struct ProjectMemoryView: View {
                 if store.setMemory(nil, for: projectID) { draft = "" }
             }
         } message: { Text("已经整理过的对话不会再被重新记一遍。") }
-        .onAppear { draft = project?.memory ?? "" }
+        .onAppear { draft = canEditMemory ? (project?.memory ?? "") : "" }
         .onChange(of: project?.memory) { old, new in
             // A background update landed; take it unless you are mid-edit.
-            if draft == (old ?? "") { draft = new ?? "" }
+            if !canEditMemory { draft = "" } else if draft == (old ?? "") { draft = new ?? "" }
         }
         .interactiveDismissDisabled(changed)
         .errorAlert(store)

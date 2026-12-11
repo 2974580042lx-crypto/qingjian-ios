@@ -47,7 +47,7 @@ struct ToolRoundState: Codable, Equatable, Sendable {
     }
     mutating func record(_ call: ToolCall, result: String, key: String) {
         let summary = String(call.name.prefix(80)) + " " + String(result.prefix(500))
-        completed[key] = summary
+        completed[key] = String(summary.prefix(200))
         summaries = Array((summaries + [summary]).suffix(12))
     }
     var context: String {
@@ -90,7 +90,9 @@ enum PendingBackgroundResponseStore {
         let url = customURL ?? defaultURL()
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(record).write(to: url, options: .atomic)
+            let data = try JSONEncoder().encode(record)
+            guard data.count <= 512 * 1024 else { return false }
+            try data.write(to: url, options: .atomic)
             return true
         } catch { return false }
     }

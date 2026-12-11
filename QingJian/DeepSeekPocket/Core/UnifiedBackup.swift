@@ -396,6 +396,14 @@ enum UnifiedBackupCodec {
         guard payload.booksMetadata.count <= 500, payload.personas.count <= 500 else {
             throw ChatError.invalidBackup("备份中的旧书架记录数量超出上限。")
         }
+        if let memory = payload.globalMemory {
+            guard memory.items.count <= ProjectMemoryItem.countLimit,
+                  Set(memory.items.map(\.id)).count == memory.items.count,
+                  memory.items.allSatisfy({ !$0.text.isEmpty && $0.text.count <= ProjectMemoryItem.textLimit }),
+                  memory.log.count <= ProjectMemoryChange.logLimit else {
+                throw ChatError.invalidBackup("全局记忆格式或条目数量异常。")
+            }
+        }
         if let profile = payload.localProfile {
             guard profile.name.count <= 100, profile.handle.count <= 100, (profile.avatar?.count ?? 0) <= 8 * 1024 * 1024 else {
                 throw ChatError.invalidBackup("备份中的个人资料数据异常。")

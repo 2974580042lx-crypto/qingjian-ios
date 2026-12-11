@@ -154,6 +154,7 @@ struct LongTextReader {
         let pattern = options.regex ? options.query : NSRegularExpression.escapedPattern(for: options.query)
         let re = try NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .anchorsMatchLines])
         var hits: [String] = []
+        var resultCharacters = 0
         var expired = false
         let deadline = ProcessInfo.processInfo.systemUptime + 3
         re.enumerateMatches(in: text, options: [.reportProgress], range: NSRange(text.startIndex..<text.endIndex, in: text)) { match, _, stop in
@@ -178,7 +179,14 @@ struct LongTextReader {
             if self.text[lo..<hi].utf8.count > 48_000 {
                 context = String(self.text[lo..<range.lowerBound].suffix(2000)) + String(self.text[range.lowerBound..<hi].prefix(6000)) + "…（长行，请按行读取）"
             } else { context = String(self.text[lo..<hi]) }
-            hits.append("第 \(line + 1) 行 · offset=\(offset) · \(title)\n\(context)")
+            let matchText = "第 \(line + 1) 行 · offset=\(offset) · \(title)\n\(context)"
+            if resultCharacters + matchText.count > 27_800 {
+                hits.append("检索结果过长，从原文 offset=\(offset) 继续读取。")
+                stop.pointee = true
+                return
+            }
+            hits.append(matchText)
+            resultCharacters += matchText.count + 2
             if hits.count >= options.maxMatches { stop.pointee = true }
         }
         try Task.checkCancellation()

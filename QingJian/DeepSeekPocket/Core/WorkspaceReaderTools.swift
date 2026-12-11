@@ -96,7 +96,7 @@ enum WorkspaceReaderTools {
         let action = str("action"), query = str("query")
         let root = try workspaceRoot ?? SermoFiles.root()
         let url = try resolve(str("path"), root: root)
-        let offset = num("offset", 0), limit = max(1, min(24_000, num("limit", 12_000)))
+        let offset = num("offset", 0), limit = max(1, min(27_900, num("limit", 12_000)))
         let fm = FileManager.default
         func part(_ source: String) -> Output {
             Output(text: ReaderPage.slice(source, offset: offset, limit: limit))

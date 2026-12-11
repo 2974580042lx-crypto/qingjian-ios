@@ -204,6 +204,18 @@ struct ChatRequest: Encodable, Sendable {
     func appending(_ more: [APIMessage]) -> ChatRequest {
         var copy = self
         copy.messages.append(contentsOf: more)
+        // Keep tool call/result pairs intact. Condense older observations first,
+        // preserving every new page and its navigation cursor.
+        if more.contains(where: { $0.role == "tool" }) {
+            var excess = copy.messages.reduce(0) { $0 + $1.content.utf8.count } - Self.contextByteBudget
+            for i in messages.indices where excess > 0 {
+                let prior = messages[i]
+                guard prior.role == "tool", let id = prior.toolCallID, prior.content.utf8.count > 4096 else { continue }
+                let summary = String(prior.content.prefix(600)) + "\n…〔旧工具结果已折叠，可按原路径和游标重新读取〕"
+                copy.messages[i] = .toolResult(summary, callID: id)
+                excess -= prior.content.utf8.count - summary.utf8.count
+            }
+        }
         return copy
     }
     // The last round of a tool chain must write the answer instead of calling again.
