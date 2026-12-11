@@ -55,6 +55,7 @@ struct SubscriptionModel: Codable, Equatable, Identifiable, Sendable {
     let displayName: String
     let supportedReasoningLevels: [SubscriptionEffort]?
     let defaultReasoningLevel: SubscriptionEffort?
+    var contextWindow: Int? = nil
     var id: String { slug }
 
     init(slug: String, displayName: String, supportedReasoningLevels: [SubscriptionEffort]? = nil, defaultReasoningLevel: SubscriptionEffort? = nil) {
@@ -91,6 +92,7 @@ struct SubscriptionModel: Codable, Equatable, Identifiable, Sendable {
         }
         struct Entry: Decodable {
             let slug: String
+            let context_window: Int?
             let display_name: String
             let visibility: String?
             let supported_reasoning_levels: [LevelEntry]?
@@ -109,7 +111,9 @@ struct SubscriptionModel: Codable, Equatable, Identifiable, Sendable {
                     return mapped.isEmpty ? nil : mapped
                 }
                 let defaultLevel = entry.default_reasoning_level.flatMap { SubscriptionEffort(rawValue: $0.lowercased()) }
-                return Self(slug: entry.slug, displayName: entry.display_name, supportedReasoningLevels: parsedLevels, defaultReasoningLevel: defaultLevel)
+                var model = Self(slug: entry.slug, displayName: entry.display_name, supportedReasoningLevels: parsedLevels, defaultReasoningLevel: defaultLevel)
+                model.contextWindow = entry.context_window.flatMap { $0 > 0 ? $0 : nil }
+                return model
             }
     }
 }
@@ -567,7 +571,7 @@ struct ResponsesStreamDecoder {
             var usage: TokenUsage?
             if let u = response?["usage"] as? [String: Any], let input = u["input_tokens"] as? Int, let output = u["output_tokens"] as? Int {
                 let details = u["input_tokens_details"] as? [String: Any]
-                let cached = (details?["cached_tokens"] as? Int) ?? 0
+                let cached = details?["cached_tokens"] as? Int
                 usage = TokenUsage(promptTokens: input, completionTokens: output, cachedTokens: cached)
             }
             let leftoverToolDeltas = pendingInitialArguments.keys.sorted().compactMap { idx -> ToolCallDelta? in

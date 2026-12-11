@@ -17,6 +17,8 @@ enum ConversationEditing {
         copy.messages[index].translationUsage = nil
         copy.messages[index].replySuggestions = nil
         copy.messages[index].usage = nil
+        copy.messages[index].lastRequestUsage = nil
+        copy.messages[index].modelInputWindow = nil
         copy.messages[index].state = .complete
         copy.messages[index].note = "已手动编辑"
         copy.updatedAt = Date()

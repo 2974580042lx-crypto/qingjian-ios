@@ -27,8 +27,10 @@ enum StudyTools {
             ("action", "string", "可选：update（默认，修改内容）或 delete（移出有效记忆）"),
             ("category", "string", "可选：更新后的栏目名"),
             ("text", "string", "修改后的内容（delete 时可省略）")], required: ["record_id"])),
-        ToolSpec(name: "study_read_material", description: "读取当前项目资料目录中的一份文件全文。", parameters: ToolSpec.object([
-            ("document_id", "string", "资料目录中的 UUID")], required: ["document_id"]))
+        ToolSpec(name: "study_read_material", description: "读取项目文件的一个原文片段。可用 query 定位关键词，或用 offset 继续。", parameters: ToolSpec.object([
+            ("document_id", "string", "资料目录中的 UUID"),
+            ("query", "string", "可选：定位一个原文关键词"),
+            ("offset", "integer", "可选：起始字符位置，从 0 开始；提供时优先使用")], required: ["document_id"]))
     ]
 
     static let note = """
@@ -53,7 +55,7 @@ struct StudyToolAction {
         else {
             switch call.name {
             case "study_list_memory": allowed = ["query"]
-            case "study_read_material": allowed = ["document_id"]
+            case "study_read_material": allowed = ["document_id", "query", "offset"]
             case "study_remember": allowed = legacyMemory
             case "study_update_memory": allowed = ["record_id", "action", "category", "text"]
             default: allowed = legacyMemory.union(["record_id", "expected_revision"])

@@ -209,6 +209,7 @@ final class CompatibleEndpointClient: @unchecked Sendable {
         }
 
         var req = try request(url, body: body)
+        let deliver = RequestUsageTrace.observing(req.httpBody, onEvent)
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         let session = session()
         defer { session.invalidateAndCancel() }
@@ -257,18 +258,18 @@ final class CompatibleEndpointClient: @unchecked Sendable {
                 progress.elapsedSeconds = Int(ProcessInfo.processInfo.systemUptime - started)
                 await onProgress?(progress)
             }
-            await onEvent(event)
+            await deliver(event)
             finished = finished || raw.finishReason != nil
             if raw.isDone { done = true; break }
         }
         if !done, let trailing = try decoder.finish() {
-            await onEvent(parser.consume(trailing, finish: true))
+            await deliver(parser.consume(trailing, finish: true))
             done = trailing.isDone
             finished = finished || trailing.finishReason != nil
         }
         try Task.checkCancellation()
         guard done || finished else { throw CompatibleEndpointError.offline }
-        await onEvent(parser.consume(StreamEvent(), finish: true))
+        await deliver(parser.consume(StreamEvent(), finish: true))
         progress.phase = .complete
         progress.elapsedSeconds = Int(ProcessInfo.processInfo.systemUptime - started)
         await onProgress?(progress)

@@ -2,7 +2,7 @@ import Foundation
 
 enum StudyReadingTools {
     static let fields: [String: Set<String>] = [
-        "study_reading_catalog": ["query"],
+        "study_reading_catalog": ["query", "offset"],
         "study_read_passage": ["passage_id", "paragraph", "question", "show_answer"],
         "study_answer_reading": ["passage_id", "question", "choice", "expected_revision", "evidence_quote"],
         // Legacy internal tool schemas preserved for backward compatibility
@@ -29,9 +29,10 @@ enum StudyReadingTools {
     static let specs: [ToolSpec] = [
         .init(
             name: "study_reading_catalog",
-            description: "检索当前英语项目的真题阅读篇目目录（按年份、标题或话题筛选，留空列出全部目录）。",
+            description: "分页检索真题目录。已知年份时传入年份；每页最多 8 篇。",
             parameters: ToolSpec.object([
-                ("query", "string", "可选：年份（如 2024）、标题或主题关键词；留空列全部")
+                ("query", "string", "可选：年份（如 2024）、标题或主题关键词"),
+                ("offset", "integer", "可选：上一页返回的 nextOffset")
             ], required: [])
         ),
         .init(
@@ -68,7 +69,14 @@ extension StudyToolExecutor {
             let catalog = try store.readingCatalog(projectID: scope.projectID).filter {
                 query.isEmpty || ($0.id + " " + $0.title + " " + ($0.topic ?? "")).localizedCaseInsensitiveContains(query)
             }
-            return String(decoding: try StudyCoding.encode(catalog), as: UTF8.self)
+            let offset = min(try action.optionalInt("offset") ?? 0, catalog.count)
+            let page = catalog.dropFirst(offset).prefix(8)
+            struct Item: Encodable { let id: String; let title: String; let topic: String? }
+            struct Page: Encodable { let matches: Int; let nextOffset: Int?; let items: [Item] }
+            let end = offset + page.count
+            let reply = Page(matches: catalog.count, nextOffset: end < catalog.count ? end : nil,
+                             items: page.map { Item(id: $0.id, title: $0.title, topic: $0.topic) })
+            return String(decoding: try StudyCoding.encode(reply), as: UTF8.self)
         }
         if action.name == "study_read_passage" {
             let result = try store.readPassageFree(

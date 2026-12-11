@@ -95,7 +95,24 @@ struct StudyToolExecutor {
             guard let document = documents.first(where: { $0.id.uuidString.caseInsensitiveCompare(id) == .orderedSame }) else {
                 throw StudyMemoryError.invalid("当前项目找不到这份资料。")
             }
-            return "引用资料《\(document.name)》\n" + document.text
+            let query = try action.optionalText("query").trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = document.text
+            let start: String.Index
+            if let offset = try action.optionalInt("offset") {
+                guard let index = text.index(text.startIndex, offsetBy: offset, limitedBy: text.endIndex) else {
+                    throw StudyMemoryError.invalid("offset 超出文件长度。")
+                }
+                start = index
+            } else if !query.isEmpty {
+                guard let match = text.range(of: query, options: .caseInsensitive) else {
+                    return "这份资料中未找到指定关键词。"
+                }
+                start = text.index(match.lowerBound, offsetBy: -160, limitedBy: text.startIndex) ?? text.startIndex
+            } else { start = text.startIndex }
+            let end = text.index(start, offsetBy: 1200, limitedBy: text.endIndex) ?? text.endIndex
+            let next = text.distance(from: text.startIndex, to: end)
+            let footer = end < text.endIndex ? "\n续读 offset=\(next)" : "\n（文件末尾）"
+            return "引用资料《\(document.name)》\n" + String(text[start..<end]) + footer
         }
         if action.name == "study_update_memory" {
             let receipt = try memory.saveMemoryFree(
@@ -191,12 +208,17 @@ struct StudyToolExecutor {
                 let status = "committed"
                 let gradedCount: Int
                 let words: [StudyWordView]
-                let summary: StudyWordPracticeSummary
+                let totalWords: Int
+                let learnedWords: Int
+                let todayWords: Int
+                let dueWords: Int
             }
+            let summary = try memory.wordPracticeSummary(projectID: scope.projectID)
             return try json(GradeFreeResponse(
                 gradedCount: updated.count,
                 words: updated,
-                summary: memory.wordPracticeSummary(projectID: scope.projectID)
+                totalWords: summary.totalWords, learnedWords: summary.learnedWords,
+                todayWords: summary.todayWords, dueWords: summary.dueWords
             ))
         }
 

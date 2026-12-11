@@ -20,11 +20,13 @@ struct TokenUsage: Codable, Equatable, Sendable {
     let promptTokens: Int
     let completionTokens: Int
     let cachedTokens: Int
+    let cacheReported: Bool
     var totalTokens: Int { promptTokens + completionTokens }
-    init(promptTokens: Int, completionTokens: Int, cachedTokens: Int = 0) {
+    init(promptTokens: Int, completionTokens: Int, cachedTokens: Int? = nil) {
+        cacheReported = cachedTokens != nil
         self.promptTokens = max(0, promptTokens)
         self.completionTokens = max(0, completionTokens)
-        self.cachedTokens = min(max(0, cachedTokens), max(0, promptTokens))
+        self.cachedTokens = min(max(0, cachedTokens ?? 0), max(0, promptTokens))
     }
     enum CodingKeys: String, CodingKey {
         case promptTokens = "prompt_tokens"
@@ -38,14 +40,14 @@ struct TokenUsage: Codable, Equatable, Sendable {
         let prompt = try c.decode(Int.self, forKey: .promptTokens)
         let output = try c.decode(Int.self, forKey: .completionTokens)
         let cached = try c.decodeIfPresent(Int.self, forKey: .cachedTokens)
-            ?? c.decodeIfPresent(PromptDetails.self, forKey: .promptDetails)?.cached_tokens ?? 0
+            ?? c.decodeIfPresent(PromptDetails.self, forKey: .promptDetails)?.cached_tokens
         self.init(promptTokens: prompt, completionTokens: output, cachedTokens: cached)
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(promptTokens, forKey: .promptTokens)
         try c.encode(completionTokens, forKey: .completionTokens)
-        try c.encode(cachedTokens, forKey: .cachedTokens)
+        if cacheReported { try c.encode(cachedTokens, forKey: .cachedTokens) }
     }
 }
 
@@ -58,7 +60,9 @@ struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
     var reasoning = ""
     var createdAt = Date()
     var state: MessageState = .complete
-    var usage: TokenUsage?
+    var usage: TokenUsage? // Cumulative receipt for the answer / billing ledger.
+    var lastRequestUsage: TokenUsage?
+    var modelInputWindow: Int?
     var note: String?
     var isBookmarked: Bool?
     var reasoningTranslation: String?
@@ -85,6 +89,22 @@ struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
     var directive: String?
     // Shown under the marker for you to read (1.9.0).
     var directiveDetail: String?
+    var requestUsageSummary: String? {
+        guard usage != nil || lastRequestUsage != nil else { return nil }
+        var parts: [String] = []
+        if let last = lastRequestUsage {
+            var input = "最近输入 \(last.promptTokens.formatted()) tokens"
+            if let limit = modelInputWindow, limit > 0 {
+                input += "（窗口 \(Int((Double(last.promptTokens) / Double(limit) * 100).rounded()))%）"
+            }
+            parts.append(input)
+            if last.cacheReported, last.promptTokens > 0 {
+                parts.append("缓存 \(Int((Double(last.cachedTokens) / Double(last.promptTokens) * 100).rounded()))%")
+            } else { parts.append("缓存未报告") }
+        } else { parts.append("单次输入未记录") }
+        if let usage { parts.append("本轮总消耗 \(usage.totalTokens.formatted()) tokens") }
+        return parts.joined(separator: " · ")
+    }
     var isSubscription: Bool { provider == .chatGPT }
 }
 

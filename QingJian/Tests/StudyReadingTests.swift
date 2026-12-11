@@ -45,6 +45,28 @@ final class StudyReadingTests: XCTestCase {
         let malformed = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "\"answer\":0", with: "\"answer\":8")
         XCTAssertThrowsError(try StudyReadingPack.decode(Data(malformed.utf8)))
     }
+    func testCatalogReturnsShortPagesWithContinuation() throws {
+        let example = pack().passages[0]
+        let more = (2014...2022).map { year in
+            StudyReadingPassage(id: "test-\(year)", title: "\(year) Text 1", year: year, textNumber: 1,
+                paragraphs: example.paragraphs, questions: example.questions, source: example.source,
+                sourceURL: nil, topic: nil)
+        }
+        try store.importReadings(StudyReadingPack(schema: "sermo.readings.v1", passages: more), projectID: scope.projectID)
+        let executor = StudyToolExecutor(store: store, scope: scope, documents: [])
+        func page(_ offset: Int) throws -> [String: Any] {
+            let result = try executor.perform(action("study_reading_catalog", ["offset": offset]), sourceMessage: message("阅读目录"))
+            XCTAssertFalse(result.contains(example.paragraphs[0]))
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any])
+        }
+        let first = try page(0)
+        XCTAssertEqual(first["matches"] as? Int, 10)
+        XCTAssertEqual((first["items"] as? [[String: Any]])?.count, 8)
+        let second = try page(XCTUnwrap(first["nextOffset"] as? Int))
+        XCTAssertEqual((second["items"] as? [[String: Any]])?.count, 2)
+        XCTAssertNil(second["nextOffset"])
+    }
+
     func testRawExcerptIsExactAndContextContainsOnlyIndexAndCursor() throws {
         let result = try open()
         XCTAssertEqual(result.excerpts[0].text, pack().passages[0].paragraphs[0])
