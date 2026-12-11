@@ -747,7 +747,7 @@ final class AppStore: ObservableObject {
     }
     var pillEffortTitle: String {
         if activeProvider == .colab { return activeChatSettings.colabOptions.thinking ? "思考" : "Off" }
-        if activeProvider == .compatible { return compatible.configuration.activePreset.title }
+        if activeProvider == .compatible { return compatible.configuration.resolvedReasoningEffort().title }
         if activeProvider == .chatGPT { return activeChatSettings.selectedSubscriptionEffort.title }
         return activeChatSettings.thinkingEnabled ? activeChatSettings.effort.title : "Off"
     }
@@ -2150,9 +2150,22 @@ final class AppStore: ObservableObject {
                 return (content: msg.content, images: imgs, isLatest: msg.id == latestUserID)
             }
         }()
+        let requestContextBudget: Int? = {
+            if provider == .compatible {
+                return compatible.configuration.resolvedContextByteBudget()
+            }
+            if provider == .chatGPT,
+               let window = subscription.models.first(where: { $0.slug == settings.subscriptionModel })?.contextWindow,
+               window > 0 {
+                return max(ChatRequest.contextByteBudget, min(window * 3, 2_400_000))
+            }
+            return nil
+        }()
+        let echoDeepSeekReasoning = usesTools && (provider == .deepSeek || (provider == .compatible && compatible.configuration.isDeepSeekTarget()))
         var built = ChatRequest(settings: settings, messages: history, imageLoader: loader,
                                 imageNoteResolver: cachedVisionResolver, systemPrompt: systemPrompt,
-                                includeReasoning: usesTools)
+                                includeReasoning: echoDeepSeekReasoning,
+                                contextByteBudget: requestContextBudget)
             .withTools(specs)
         if RequestUsageTrace.enabled {
             built.debugProjectSources = (chatProject?.documents ?? []).filter(\.isIncluded).map { "《\($0.name)》\n\($0.text)" }
@@ -2234,6 +2247,10 @@ final class AppStore: ObservableObject {
             answer.modelInputWindow = subscription.models.first(where: { $0.slug == settings.subscriptionModel })?.contextWindow
         } else if provider == .colab {
             answer.modelInputWindow = min(max(settings.colabOptions.context, 1024), 262144)
+        } else if provider == .compatible {
+            answer.modelInputWindow = compatible.configuration.resolvedContextWindow()
+        } else if provider == .deepSeek {
+            answer.modelInputWindow = 1_000_000
         }
         if provider == .colab { answer.colabModel = colab.configuration.model }
         let subscriptionModel = settings.subscriptionModel, subscriptionEffort = settings.selectedSubscriptionEffort

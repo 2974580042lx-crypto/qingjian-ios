@@ -2365,7 +2365,18 @@ struct ChatScreen: View {
                         } else if store.activeProvider == .compatible {
                             Section("其他模型（兼容端点）") {
                                 Text("\(store.compatible.configuration.activePreset.title) · \(store.pillModelTitle)")
-                                Text("可在「设置 → 模型与服务 → 其他模型」切换预设或填写 API Key")
+                                Text("协议：\(store.compatible.configuration.resolvedWireProtocol().shortLabel)")
+                                Text("可在「设置 → 模型与服务 → 其他模型」切换模型与上下文窗口")
+                            }
+                            Section("思考档位") {
+                                Picker("思考", selection: Binding(
+                                    get: { store.compatible.configuration.resolvedReasoningEffort() },
+                                    set: { store.compatible.setReasoningEffort($0) }
+                                ).selectionFeedback()) {
+                                    ForEach([SubscriptionEffort.automatic, .none, .minimal, .low, .medium, .high, .xhigh]) { effort in
+                                        Text(effort.menuLabel).tag(effort)
+                                    }
+                                }
                             }
                         } else if store.activeProvider == .chatGPT {
                             Section("ChatGPT 订阅") {

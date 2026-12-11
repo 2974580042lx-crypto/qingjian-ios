@@ -5,6 +5,7 @@ import Combine
 final class CompatibleEndpointStore: ObservableObject {
     @Published private(set) var configuration = CompatibleEndpointConfig()
     @Published private(set) var status = "未测试"
+    @Published private(set) var availableModels: [String] = []
     @Published var issue: String?
 
     private let storageKey = "qingjian.compatible.configuration"
@@ -28,14 +29,40 @@ final class CompatibleEndpointStore: ObservableObject {
 
     var activeAPIKey: String { apiKey(for: configuration.activePreset) }
 
-    func save(preset: CompatiblePresetID, baseURL: String, model: String, key: String) throws {
+    func save(
+        preset: CompatiblePresetID,
+        baseURL: String,
+        model: String,
+        key: String,
+        wireProtocol: CompatibleWireProtocol? = nil,
+        reasoningEffort: SubscriptionEffort? = nil,
+        contextWindow: Int? = nil,
+        maxOutputTokens: Int? = nil
+    ) throws {
         let cleanKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanKey.contains("\n"), !cleanKey.contains("\r") else { throw CompatibleEndpointError.invalidKey }
 
         var next = configuration
+        let existing = next.settings(for: preset)
+        let resolvedContextWindow: Int?
+        if let contextWindow {
+            resolvedContextWindow = contextWindow > 0 ? contextWindow : nil
+        } else {
+            resolvedContextWindow = existing.contextWindow
+        }
+        let resolvedMaxOutput: Int?
+        if let maxOutputTokens {
+            resolvedMaxOutput = maxOutputTokens > 0 ? maxOutputTokens : nil
+        } else {
+            resolvedMaxOutput = existing.maxOutputTokens
+        }
         next.set(CompatiblePresetConfig(
             baseURL: baseURL.trimmingCharacters(in: .whitespacesAndNewlines),
-            model: model.trimmingCharacters(in: .whitespacesAndNewlines)
+            model: model.trimmingCharacters(in: .whitespacesAndNewlines),
+            wireProtocol: wireProtocol ?? existing.wireProtocol,
+            reasoningEffort: reasoningEffort ?? existing.reasoningEffort,
+            contextWindow: resolvedContextWindow,
+            maxOutputTokens: resolvedMaxOutput
         ), for: preset)
         _ = try next.validatedURL(for: preset)
 
@@ -57,19 +84,39 @@ final class CompatibleEndpointStore: ObservableObject {
         configuration = next
     }
 
+    func setReasoningEffort(_ effort: SubscriptionEffort) {
+        var next = configuration
+        next.setReasoningEffort(effort)
+        if let data = try? JSONEncoder().encode(next) {
+            UserDefaults.standard.set(data, forKey: storageKey)
+        }
+        configuration = next
+    }
+
     func probe(preset: CompatiblePresetID, baseURL: String, model: String, key: String) async {
         issue = nil
         do {
             var temp = configuration
+            let existing = temp.settings(for: preset)
             temp.set(CompatiblePresetConfig(
                 baseURL: baseURL.trimmingCharacters(in: .whitespacesAndNewlines),
-                model: model.trimmingCharacters(in: .whitespacesAndNewlines)
+                model: model.trimmingCharacters(in: .whitespacesAndNewlines),
+                wireProtocol: existing.wireProtocol,
+                reasoningEffort: existing.reasoningEffort,
+                contextWindow: existing.contextWindow,
+                maxOutputTokens: existing.maxOutputTokens
             ), for: preset)
             let url = try temp.validatedURL(for: preset)
             let cleanModel = temp.settings(for: preset).model
             let cleanKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
-            try await CompatibleEndpointClient(baseURL: url, model: cleanModel, key: cleanKey).probe()
-            status = "在线"
+            let models = try await CompatibleEndpointClient(
+                baseURL: url,
+                model: cleanModel,
+                key: cleanKey,
+                preset: preset
+            ).fetchModels()
+            availableModels = models
+            status = models.isEmpty ? "在线" : "在线（获取到 \(models.count) 个模型）"
         } catch {
             status = "连接失败"
             issue = error.localizedDescription
@@ -88,7 +135,11 @@ final class CompatibleEndpointStore: ObservableObject {
             baseURL: url,
             model: model,
             key: key,
-            toolsEnabled: configuration.allowsTools
+            toolsEnabled: configuration.allowsTools,
+            wireProtocol: configuration.resolvedWireProtocol(),
+            reasoningEffort: configuration.resolvedReasoningEffort(),
+            maxOutputTokens: configuration.resolvedMaxOutputTokens(),
+            preset: configuration.activePreset
         ).stream(request, onProgress: onProgress, onEvent: onEvent)
         status = "在线"
         issue = nil

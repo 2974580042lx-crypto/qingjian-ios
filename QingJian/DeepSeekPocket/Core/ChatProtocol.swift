@@ -76,7 +76,11 @@ struct ChatRequest: Encodable, Sendable {
         } else {
             estimatedTokens = max(0, totalBytes / 3)
         }
-        let tokenCeiling: Double = config.selectedProvider == .colab ? 16_000 : 64_000
+        let reportedWindow = windowed.last(where: { $0.role == .assistant && ($0.modelInputWindow ?? 0) > 0 })?.modelInputWindow
+        let tokenCeiling: Double = {
+            if let reportedWindow, reportedWindow > 0 { return Double(reportedWindow) }
+            return config.selectedProvider == .colab ? 16_000 : 64_000
+        }()
         let msgRatio = Double(windowed.count) / Double(max(1, config.contextMessageLimit))
         let tokenRatio = Double(estimatedTokens) / tokenCeiling
         let ratio = min(1.0, max(msgRatio * 0.60, tokenRatio))
@@ -127,7 +131,7 @@ struct ChatRequest: Encodable, Sendable {
                 total -= sizes[needed]
                 needed += 1
             }
-            let quarter = max(1, Self.contextByteBudget / 4)
+            let quarter = max(1, budget / 4)
             var running = 0, mark = quarter, snapped = needed
             for (index, size) in sizes.enumerated() {
                 if running >= mark {
@@ -222,7 +226,7 @@ struct ChatRequest: Encodable, Sendable {
     // when a request carries tools; without tools it would only cost upload time.
     init(settings: AppSettings, messages: [ChatMessage], imageLoader: ((String) -> String?)? = nil,
          imageNoteResolver: ((ChatMessage) -> String?)? = nil, systemPrompt: String? = nil,
-         includeReasoning: Bool = false) {
+         includeReasoning: Bool = false, contextByteBudget: Int? = nil) {
         var config = settings.validated()
         if let systemPrompt { config.systemPrompt = systemPrompt }
         model = config.model.rawValue
@@ -239,8 +243,9 @@ struct ChatRequest: Encodable, Sendable {
             return message.reasoning
         }
         func bytes(of message: ChatMessage) -> Int { message.content.utf8.count + (reasoning(of: message)?.utf8.count ?? 0) }
+        let effectiveBudget = max(4_096, contextByteBudget ?? Self.contextByteBudget)
         let start = Self.windowStart(sizes: history.map(bytes(of:)), messageLimit: config.contextMessageLimit,
-                                     byteBudget: Self.contextByteBudget - config.systemPrompt.utf8.count)
+                                     byteBudget: max(1_024, effectiveBudget - config.systemPrompt.utf8.count))
         history = Array(history.dropFirst(start))
         while history.first?.role == .assistant { history.removeFirst() }
         var outgoing: [APIMessage] = []
