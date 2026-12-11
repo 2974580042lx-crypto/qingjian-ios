@@ -60,6 +60,7 @@ struct SidebarDrawerContainer<Sidebar: View, Main: View>: UIViewControllerRepres
         private var isDragging = false
         private var dragStartOpen = false
         private var dragStartFraction: CGFloat = 0
+        private var touchStart: CGPoint?
         private weak var gestureWindow: UIWindow?
         private let tracesPan = ProcessInfo.processInfo.arguments.contains("--trace-sidebar-pan")
         private var panTrace: [String] = []
@@ -398,6 +399,7 @@ struct SidebarDrawerContainer<Sidebar: View, Main: View>: UIViewControllerRepres
                 }
                 current = candidate.superview
             }
+            touchStart = touch.location(in: window)
             trace("touch \(Int(touch.location(in: view).y))")
             return true
         }
@@ -446,7 +448,19 @@ struct SidebarDrawerContainer<Sidebar: View, Main: View>: UIViewControllerRepres
         @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
             let width = drawerWidth
             guard width > 0 else { return }
-            let dx = recognizer.translation(in: view).x
+            // Window coordinates remain stable while the chat view transforms.
+            // UIKit may coalesce the initial travel before the pan begins.
+            let travel = recognizer.translation(in: view)
+            let dx: CGFloat
+            let dy: CGFloat
+            if let touchStart, let window = gestureWindow {
+                let point = recognizer.location(in: window)
+                dx = point.x - touchStart.x
+                dy = point.y - touchStart.y
+            } else {
+                dx = travel.x
+                dy = travel.y
+            }
             switch recognizer.state {
             case .began:
                 isDragging = true
@@ -476,14 +490,17 @@ struct SidebarDrawerContainer<Sidebar: View, Main: View>: UIViewControllerRepres
                     shouldOpen = (position + vx * 0.18) > width * 0.5
                 } else {
                     let prediction = dx + vx * 0.18
-                    let threshold = min(65, width * 0.18)
-                    shouldOpen = dragStartOpen
-                        ? !(dx < -threshold || prediction < -width * 0.45)
-                        : (dx > threshold || prediction > width * 0.45)
+                    let horizontal = abs(dx) > abs(dy) * Motion.Drawer.axisRatio
+                    let threshold = min(32, width * 0.1)
+                    let commit = horizontal && (dragStartOpen
+                        ? (dx < -threshold || prediction < -width * 0.45)
+                        : (dx > threshold || prediction > width * 0.45))
+                    shouldOpen = commit ? !dragStartOpen : dragStartOpen
                 }
                 if shouldOpen {
                     view.window?.endEditing(true)
                 }
+                touchStart = nil
                 trace("end \(Int(dx)) → \(shouldOpen)")
                 currentOpen = shouldOpen
                 if shouldOpen {
@@ -495,6 +512,7 @@ struct SidebarDrawerContainer<Sidebar: View, Main: View>: UIViewControllerRepres
                 setOpen(shouldOpen, animated: true)
             case .cancelled, .failed:
                 trace("cancel")
+                touchStart = nil
                 isDragging = false
                 setOpen(dragStartOpen, animated: true)
             default:

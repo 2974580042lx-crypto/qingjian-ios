@@ -2,8 +2,8 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Documents own a UIKit delegate until selection or cancellation. Photos and camera
-/// retain the SwiftUI presentation flow and invoke callbacks after dismissal.
+/// Present from the requesting screen. A system picker never has to guess which
+/// window is active or race the dismissal of another sheet.
 @MainActor
 final class DocumentPicker: ObservableObject {
     struct Request: Identifiable {
@@ -14,7 +14,7 @@ final class DocumentPicker: ObservableObject {
     @Published fileprivate var cameraRequest: Request?
     private var afterDismiss: (() -> Void)?
     private var active = false
-    private var activeDocumentSession: DirectDocumentSession?
+    private var awaitingPresentation: UUID?
 
     private func open(onCancel: (() -> Void)?, onError: ((String) -> Void)?,
                       fullscreen: Bool = false, content: () -> AnyView) -> Bool {
@@ -34,6 +34,7 @@ final class DocumentPicker: ObservableObject {
     }
 
     fileprivate func dismissed() {
+        awaitingPresentation = nil
         let action = afterDismiss
         afterDismiss = nil
         active = false
@@ -80,53 +81,57 @@ final class DocumentPicker: ObservableObject {
                        stagePickedFiles: Bool,
                        onCancel: (() -> Void)?, onError: ((String) -> Void)?,
                        pick: @escaping ([URL]) -> Void) -> Bool {
-        guard !active else { onError?("请先完成当前选择。"); return false }
-        active = true
-        controller.allowsMultipleSelection = multiple
-        controller.shouldShowFileExtensions = true
-        let session = DirectDocumentSession(stage: stagePickedFiles) { [weak self] picker, urls, failures in
-            self?.activeDocumentSession = nil
-            self?.active = false
-            Task { @MainActor in
-                for _ in 0..<12 {
-                    if picker?.presentingViewController == nil { break }
-                    try? await Task.sleep(for: .milliseconds(35))
+        let shown = open(onCancel: onCancel, onError: onError) {
+            controller.allowsMultipleSelection = multiple
+            controller.shouldShowFileExtensions = true
+            return AnyView(FileSheet(controller: controller) { [weak self] urls in
+                guard let self else { return }
+                guard !urls.isEmpty else { self.finish(); return }
+                guard stagePickedFiles else { self.finish { pick(urls) }; return }
+
+                // Retain grants and start copying before the delegate returns. Present
+                // the result only after SwiftUI has dismissed the picker.
+                let grants = urls.filter { $0.startAccessingSecurityScopedResource() }
+                let staging = Task.detached(priority: .userInitiated) {
+                    defer { grants.forEach { $0.stopAccessingSecurityScopedResource() } }
+                    var copies: [URL] = []
+                    var failed: [String] = []
+                    for url in urls {
+                        if let copy = IncomingFile.privateCopy(of: url) { copies.append(copy) }
+                        else { failed.append(url.lastPathComponent) }
+                    }
+                    return (copies, failed)
                 }
-                if !failures.isEmpty { onError?("以下文件未能暂存，请确认已下载并检查可用空间。\n" + failures.joined(separator: "\n")) }
-                if !urls.isEmpty { pick(urls) }
-                else if failures.isEmpty || onError == nil { onCancel?() }
-            }
+                self.finish {
+                    Task { @MainActor in
+                        let (copies, failed) = await staging.value
+                        if !failed.isEmpty {
+                            onError?("以下文件未能暂存，请确认已下载并检查可用空间。\n" + failed.joined(separator: "\n"))
+                        }
+                        if !copies.isEmpty { pick(copies) }
+                        else if onError == nil { onCancel?() }
+                    }
+                }
+            }.ignoresSafeArea())
         }
-        activeDocumentSession = session
-        controller.delegate = session
+        guard shown, let id = request?.id else { return false }
+        awaitingPresentation = id
+        // Only handles an absent host. Once onAppear fires, no deadline can
+        // dismiss a picker, infer cancellation, or race the delegate.
         Task { @MainActor [weak self] in
-            for attempt in 0...15 {
-                guard self?.activeDocumentSession === session else { return }
-                if let presenter = Self.topPresenter() {
-                    // Selection/cancellation come only from UIDocumentPickerDelegate.
-                    controller.isModalInPresentation = true
-                    presenter.present(controller, animated: true)
-                    if controller.presentingViewController != nil || presenter.presentedViewController === controller { return }
-                    break
-                }
-                if attempt < 15 { try? await Task.sleep(for: .milliseconds(40)) }
-            }
-            self?.activeDocumentSession = nil
-            self?.active = false
-            if let onError { onError("当前窗口尚未就绪，请重试。") } else { onCancel?() }
+            try? await Task.sleep(for: .seconds(8))
+            guard let self, self.awaitingPresentation == id, self.request?.id == id else { return }
+            self.awaitingPresentation = nil
+            self.request = nil
+            self.afterDismiss = nil
+            self.active = false
+            if let onError { onError("当前窗口未能显示文件选择器，请重试。") } else { onCancel?() }
         }
         return true
     }
 
-    private static func topPresenter() -> UIViewController? {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        guard var top = scenes.first(where: { $0.activationState == .foregroundActive && $0.keyWindow != nil })?.keyWindow?.rootViewController else { return nil }
-        while let next = top.presentedViewController {
-            guard !top.isBeingDismissed, !next.isBeingDismissed else { return nil }
-            top = next
-        }
-        guard !top.isBeingDismissed, !top.isBeingPresented, top.viewIfLoaded?.window != nil else { return nil }
-        return top
+    fileprivate func appeared(_ id: UUID) {
+        if awaitingPresentation == id { awaitingPresentation = nil }
     }
 
     @discardableResult
@@ -152,43 +157,30 @@ final class DocumentPicker: ObservableObject {
     }
 }
 
-@MainActor
-private final class DirectDocumentSession: NSObject, UIDocumentPickerDelegate {
-    private var completed = false
-    private let stage: Bool
-    private let finish: (UIViewController?, [URL], [String]) -> Void
+private struct FileSheet: UIViewControllerRepresentable {
+    let controller: UIDocumentPickerViewController
+    let selected: ([URL]) -> Void
 
-    init(stage: Bool, finish: @escaping (UIViewController?, [URL], [String]) -> Void) {
-        self.stage = stage
-        self.finish = finish
+    func makeCoordinator() -> Coordinator { Coordinator(selected: selected) }
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        controller.delegate = context.coordinator
+        return controller
     }
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
 
-    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        guard !completed else { return }
-        completed = true
-        guard stage, !urls.isEmpty else { finish(controller, urls, []); return }
-        // Acquire the provider grants before returning the delegate callback.
-        let grants = urls.filter { $0.startAccessingSecurityScopedResource() }
-        Task { @MainActor in
-            let result = await Task.detached(priority: .userInitiated) {
-                defer { grants.forEach { $0.stopAccessingSecurityScopedResource() } }
-                var copies: [URL] = []
-                var failed: [String] = []
-                for url in urls {
-                    if let copy = IncomingFile.privateCopy(of: url) { copies.append(copy) }
-                    else { failed.append(url.lastPathComponent) }
-                }
-                return (copies, failed)
-            }.value
-            finish(controller, result.0, result.1)
+    @MainActor final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        private var selected: (([URL]) -> Void)?
+        init(selected: @escaping ([URL]) -> Void) { self.selected = selected }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            let callback = selected
+            selected = nil
+            callback?(urls)
+        }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            documentPicker(controller, didPickDocumentsAt: [])
         }
     }
-
-    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        documentPicker(controller, didPickDocumentsAt: [])
-    }
-
-
 }
 
 private struct CameraSheet: UIViewControllerRepresentable {
@@ -218,7 +210,9 @@ private struct SystemPickerModifier: ViewModifier {
     @ObservedObject var picker: DocumentPicker
     func body(content: Content) -> some View {
         content
-            .sheet(item: $picker.request, onDismiss: picker.dismissed) { $0.content }
+            .sheet(item: $picker.request, onDismiss: picker.dismissed) { request in
+                request.content.onAppear { picker.appeared(request.id) }
+            }
             .fullScreenCover(item: $picker.cameraRequest, onDismiss: picker.dismissed) { $0.content }
     }
 }
