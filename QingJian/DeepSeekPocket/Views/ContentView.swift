@@ -421,7 +421,7 @@ struct ChatScreen: View {
     @State private var fileImportTask: Task<Void, Never>?
     @State private var fileImportThreadID: UUID?
     @State private var fileImportProgress = ""
-    @State private var queuedFileImports: [(urls: [URL], origin: UUID, removeAfterImport: Bool)] = []
+    @State private var queuedFileImports: [(urls: [URL], origin: UUID, projectID: UUID?, removeAfterImport: Bool)] = []
     @State private var photoLoadThreadID: UUID?
     @State private var photoLoadSessionID: UUID?
     @State private var photoLoadTask: Task<Void, Never>?
@@ -621,9 +621,10 @@ struct ChatScreen: View {
 
     private func consumeIncomingChatTransfers() {
         let origin = store.activeThreadID ?? store.threads.first?.id
+        let originalProjectID = store.threads.first(where: { $0.id == origin })?.projectID
         if let incomingFile = store.incomingChatFileURL, let origin {
             store.incomingChatFileURL = nil
-            importDocuments([incomingFile], into: origin, removeAfterImport: true)
+            importDocuments([incomingFile], into: origin, projectID: originalProjectID, removeAfterImport: true)
         }
         if let incomingImage = store.incomingChatImageURL {
             store.incomingChatImageURL = nil
@@ -638,7 +639,7 @@ struct ChatScreen: View {
                     let jpeg = try await Task.detached(priority: .userInitiated) {
                         try ImageStore.prepared(file: incomingImage)
                     }.value
-                    guard let thread = store.threads.first(where: { $0.id == origin }), !store.isHidden(thread) else {
+                    guard let thread = store.threads.first(where: { $0.id == origin }), thread.projectID == originalProjectID, !store.isHidden(thread) else {
                         attachmentReport = "原对话已删除或上锁，图片未添加。"
                         return
                     }
@@ -1670,12 +1671,12 @@ struct ChatScreen: View {
             attachmentReport = issue
         }) { results in
             choosingPhotos = false
-            acceptPhotos(results, into: origin)
+            acceptPhotos(results, into: origin, projectID: thread.projectID)
         }
         if !shown { choosingPhotos = false }
     }
 
-    private func acceptPhotos(_ results: [PHPickerResult], into origin: UUID) {
+    private func acceptPhotos(_ results: [PHPickerResult], into origin: UUID, projectID: UUID?) {
         guard !results.isEmpty else { return }
         let session = UUID()
         photoLoadSessionID = session
@@ -1689,7 +1690,7 @@ struct ChatScreen: View {
             var added = 0, failures = 0
             for result in results {
                 guard !Task.isCancelled, photoLoadSessionID == session else { return }
-                guard let current = store.threads.first(where: { $0.id == origin }), !store.isHidden(current) else {
+                guard let current = store.threads.first(where: { $0.id == origin }), current.projectID == projectID, !store.isHidden(current) else {
                     attachmentReport = "原对话已删除或上锁，图片没有加入其他对话。"
                     return
                 }
@@ -1701,7 +1702,7 @@ struct ChatScreen: View {
                     let prepared = try await Task.detached(priority: .userInitiated) { try ImageStore.prepared(raw) }.value
                     try Task.checkCancellation()
                     guard photoLoadSessionID == session else { return }
-                    guard let current = store.threads.first(where: { $0.id == origin }), !store.isHidden(current) else {
+                    guard let current = store.threads.first(where: { $0.id == origin }), current.projectID == projectID, !store.isHidden(current) else {
                         attachmentReport = "原对话已删除或上锁，图片没有加入其他对话。"
                         return
                     }
@@ -1738,15 +1739,15 @@ struct ChatScreen: View {
             onCancel: { choosingFiles = false },
             onError: { issue in choosingFiles = false; attachmentReport = issue }) { urls in
                 choosingFiles = false
-                importDocuments(urls, into: origin, removeAfterImport: true)
+                importDocuments(urls, into: origin, projectID: thread.projectID, removeAfterImport: true)
             }
         if !shown { choosingFiles = false }
     }
 
-    private func importDocuments(_ urls: [URL], into origin: UUID, removeAfterImport: Bool = false) {
+    private func importDocuments(_ urls: [URL], into origin: UUID, projectID: UUID?, removeAfterImport: Bool = false) {
         guard !urls.isEmpty else { return }
         if fileImportThreadID != nil {
-            queuedFileImports.append((urls, origin, removeAfterImport))
+            queuedFileImports.append((urls, origin, projectID, removeAfterImport))
             return
         }
         fileImportThreadID = origin
@@ -1760,14 +1761,14 @@ struct ChatScreen: View {
                 }
                 if !queuedFileImports.isEmpty {
                     let next = queuedFileImports.removeFirst()
-                    importDocuments(next.urls, into: next.origin, removeAfterImport: next.removeAfterImport)
+                    importDocuments(next.urls, into: next.origin, projectID: next.projectID, removeAfterImport: next.removeAfterImport)
                 }
             }
             var successes = 0
             var details: [String] = []
             for (index, url) in urls.enumerated() {
                 if Task.isCancelled { details.append("已取消剩余文件；已经挂入的文件保留。"); break }
-                guard let current = store.threads.first(where: { $0.id == origin }), !store.isHidden(current) else {
+                guard let current = store.threads.first(where: { $0.id == origin }), current.projectID == projectID, !store.isHidden(current) else {
                     details.append("原对话已删除或上锁，剩余文件没有加入其他对话。")
                     break
                 }
@@ -1776,7 +1777,7 @@ struct ChatScreen: View {
                    let data = try? await Task.detached(priority: .userInitiated, operation: { try ImageStore.prepared(file: url) }).value,
                    let preview = UIImage(data: data) {
                     guard !Task.isCancelled, let target = store.threads.first(where: { $0.id == origin }),
-                          !store.isHidden(target), (imagesByThread[origin]?.count ?? 0) < 4 else { break }
+                          target.projectID == projectID, !store.isHidden(target), (imagesByThread[origin]?.count ?? 0) < 4 else { break }
                     imagesByThread[origin, default: []].append(PendingImage(data: data, preview: preview))
                     successes += 1
                     continue
@@ -1790,7 +1791,7 @@ struct ChatScreen: View {
                 do {
                     let imported = try await DocumentTextImporter.load(url, apiKey: store.apiKey, workspaceRoot: store.workspaceRoot(for: current.projectID))
                     try Task.checkCancellation()
-                    guard let target = store.threads.first(where: { $0.id == origin }), target.projectID == current.projectID, !store.isHidden(target) else {
+                    guard let target = store.threads.first(where: { $0.id == origin }), target.projectID == projectID, !store.isHidden(target) else {
                         details.append("原对话已删除或上锁，文件没有加入其他对话。")
                         break
                     }
@@ -1853,11 +1854,11 @@ struct ChatScreen: View {
         systemPickers.camera(onError: { issue in
             attachmentReport = issue
         }) { captured in
-            prepareCapturedImage(captured, origin: origin)
+            prepareCapturedImage(captured, origin: origin, projectID: thread.projectID)
         }
     }
 
-    private func prepareCapturedImage(_ image: UIImage, origin: UUID) {
+    private func prepareCapturedImage(_ image: UIImage, origin: UUID, projectID: UUID?) {
         Task { @MainActor in
             do {
                 let data = try await Task.detached(priority: .userInitiated) {
@@ -1866,7 +1867,7 @@ struct ChatScreen: View {
                     }
                     return try ImageStore.prepared(raw)
                 }.value
-                guard let target = store.threads.first(where: { $0.id == origin }), target.projectID == current.projectID, !store.isHidden(target) else { return }
+                guard let target = store.threads.first(where: { $0.id == origin }), target.projectID == projectID, !store.isHidden(target) else { return }
                 guard (imagesByThread[origin]?.count ?? 0) < 4 else {
                     attachmentReport = "待发送区已满 4 张图片。"
                     return
@@ -1884,7 +1885,7 @@ struct ChatScreen: View {
                 attachmentReport = "每条消息最多附加 4 张图片。"
                 return
             }
-            prepareCapturedImage(image, origin: id)
+            prepareCapturedImage(image, origin: id, projectID: store.activeThread?.projectID)
             return
         }
         guard let text = UIPasteboard.general.string, !text.isEmpty else {
