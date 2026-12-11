@@ -289,6 +289,7 @@ struct StreamEvent: Equatable, Sendable {
     var webSources: [WebSource] = []
     var toolActivity: ToolActivity? = nil
     var generatedImageBase64: [String] = []
+    var remoteResponseID: String? = nil
 }
 
 // Reads SSE events, including comments, CRLF and multi-line data fields.

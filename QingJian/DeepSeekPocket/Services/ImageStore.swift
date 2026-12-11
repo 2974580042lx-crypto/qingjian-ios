@@ -6,7 +6,12 @@ import Photos
 // The legacy chat JSON does not contain pictures; study backups include entities.
 enum ImageStore {
     static let maxPixel = 1280
-    private static let thumbnails = NSCache<NSString, UIImage>()
+    private static let thumbnails: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 48
+        cache.totalCostLimit = 24 * 1024 * 1024
+        return cache
+    }()
 
     static func directory() throws -> URL {
         let url = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
@@ -94,7 +99,7 @@ enum ImageStore {
               let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let cg = resized(source, maxPixel: 520) else { return nil }
         let image = UIImage(cgImage: cg)
-        thumbnails.setObject(image, forKey: name as NSString)
+        thumbnails.setObject(image, forKey: name as NSString, cost: cg.bytesPerRow * cg.height)
         return image
     }
 

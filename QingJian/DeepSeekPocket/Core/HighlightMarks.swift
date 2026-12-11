@@ -43,8 +43,8 @@ enum HighlightMarks {
 
     /// Parses inline Markdown with a bounded cache and rescues CJK `**...**` strong emphasis spans
     /// while respecting both single-backtick and multi-backtick inline code spans.
-    static func parseInline(_ text: String) -> AttributedString {
-        let cacheable = text.utf8.count <= 16_384
+    static func parseInline(_ text: String, cache: Bool = true) -> AttributedString {
+        let cacheable = cache && text.utf8.count <= 8192
         if cacheable {
             inlineCacheLock.lock()
             if let hit = inlineCache[text] {
@@ -71,7 +71,7 @@ enum HighlightMarks {
 
         if cacheable {
             inlineCacheLock.lock()
-            if inlineCache.count >= 512 {
+            if inlineCache.count >= 256 {
                 inlineCache.removeAll(keepingCapacity: true)
             }
             inlineCache[text] = resolved

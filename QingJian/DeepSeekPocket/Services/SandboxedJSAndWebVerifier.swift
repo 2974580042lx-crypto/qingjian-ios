@@ -11,16 +11,40 @@ final class SandboxedJSAndWebVerifier {
 
     func run(_ action: SandboxAction) async -> SandboxExecutionReport {
         switch action {
-        case .runJS(let code, let inputJSON):
-            return await executeJavaScript(code: code, inputJSON: inputJSON, timeout: Self.defaultTimeoutSeconds)
+        case .runJS, .runJSWithOptions:
+            guard let options = action.resolvedJSOptions else { return SandboxExecutionReport(ok: false) }
+            do {
+                let root = try SermoFiles.root()
+                let fileText = try await Task.detached {
+                    try options.inputFile.map { try WorkspaceReaderTools.readText(WorkspaceReaderTools.resolve($0, root: root)) }
+                }.value
+                try Task.checkCancellation()
+                var result = await executeJavaScript(code: options.code, inputJSON: options.inputJSON,
+                    fileText: fileText, timeout: TimeInterval(options.timeoutSeconds))
+                if result.ok, let path = options.outputFile {
+                    try Task.checkCancellation()
+                    guard let value = result.resultJSON else { throw ImportFailure("脚本没有返回可保存的内容。") }
+                    let url = try WorkspaceReaderTools.resolve(path, root: root)
+                    try await Task.detached {
+                        let text = (try? JSONDecoder().decode(String.self, from: Data(value.utf8))) ?? value
+                        try WorkspaceReaderTools.save(Data(text.utf8), to: url)
+                    }.value
+                    result.savedURL = url
+                    result.metricsSummary = "已保存 \(path)"
+                }
+                return result
+            } catch { return SandboxExecutionReport(ok: false, errors: [error.localizedDescription]) }
         case .verifyHTML(let html):
             return await verifyHTML(html: html, timeout: Self.defaultTimeoutSeconds)
         }
     }
 
-    private func executeJavaScript(code: String, inputJSON: String?, timeout: TimeInterval) async -> SandboxExecutionReport {
+    private func executeJavaScript(code: String, inputJSON: String?, fileText: String?, timeout: TimeInterval) async -> SandboxExecutionReport {
         let codeLiteral = Self.jsStringLiteral(code)
         let inputLiteral = Self.jsStringLiteral(inputJSON ?? "null")
+        let fileLiteral = await Task.detached(priority: .userInitiated) {
+            Self.jsStringLiteral(fileText ?? "")
+        }.value
         let harnessHTML = """
         <!DOCTYPE html>
         <html>
@@ -66,10 +90,11 @@ final class SandboxedJSAndWebVerifier {
           if (ok) {
             try {
               const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
-              const fn = new AsyncFunction('input', \(codeLiteral));
-              const value = await fn(parsedInput);
+              const fn = new AsyncFunction('input', 'fileText', \(codeLiteral));
+              const value = await fn(parsedInput, \(fileLiteral));
               if (value !== undefined) {
                 try { resultJSON = JSON.stringify(value, null, 2); } catch (_) { resultJSON = String(value); }
+                if (resultJSON && resultJSON.length > 8000000) { resultJSON = null; throw new Error("输出超过 800 万字符"); }
               }
             } catch (err) {
               ok = false;
@@ -157,7 +182,7 @@ final class SandboxedJSAndWebVerifier {
         }
     }
 
-    private static func jsStringLiteral(_ raw: String) -> String {
+    nonisolated private static func jsStringLiteral(_ raw: String) -> String {
         if let data = try? JSONSerialization.data(withJSONObject: [raw], options: []),
            let arr = String(data: data, encoding: .utf8),
            arr.count >= 2 {

@@ -307,8 +307,9 @@ struct SubscriptionRequest: Encodable, Sendable {
     let model: String
     let instructions: String
     let input: [ResponsesInput]
-    let store = false
+    let store: Bool
     let stream = true
+    let background: Bool?
     let include: [String]?
     let reasoning: Reasoning?
     let tools: [ToolEntry]?
@@ -349,8 +350,10 @@ struct SubscriptionRequest: Encodable, Sendable {
         let summary: String?
     }
     init(request: ChatRequest, model: String, effort: SubscriptionEffort = .automatic, summary: Bool = false,
-         nativeWebSearch: Bool = false, nativeImageGeneration: Bool = false) {
+         nativeWebSearch: Bool = false, nativeImageGeneration: Bool = false, cloudBackground: Bool = false) {
         self.model = model
+        self.store = cloudBackground
+        self.background = cloudBackground ? true : nil
         instructions = request.messages.filter { $0.role == "system" }.map(\.content).joined(separator: "\n\n")
         let builtInput = request.messages.filter { $0.role == "user" || $0.role == "assistant" || $0.role == "tool" }.flatMap(ResponsesInput.items)
         input = builtInput
@@ -437,6 +440,12 @@ struct ResponsesStreamDecoder {
         if data == Data("[DONE]".utf8) { return nil }
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any], let type = object["type"] as? String else { throw SubscriptionError.malformed }
         switch type {
+        case "response.created", "response.in_progress":
+            if let response = object["response"] as? [String: Any],
+               let id = response["id"] as? String, !id.isEmpty, response["background"] as? Bool != false {
+                return StreamEvent(remoteResponseID: id)
+            }
+            return nil
         case "response.output_item.added":
             guard let item = object["item"] as? [String: Any], let itemType = item["type"] as? String else { return nil }
             if itemType == "function_call" {
@@ -593,5 +602,111 @@ struct ResponsesStreamDecoder {
         let title = ((object["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? host
         let snippet = ((object["snippet"] as? String) ?? (object["description"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return WebSource(title: String(title.prefix(200)), url: rawURL, snippet: String(snippet.prefix(500)))
+    }
+
+    struct ParsedCompletedResponse: Equatable, Sendable {
+        let status: String
+        let events: [StreamEvent]
+        let errorMessage: String?
+    }
+
+    /// Parses a full JSON payload returned by `GET /v1/responses/{id}` for background recovery.
+    static func parseCompletedResponse(_ data: Data) throws -> ParsedCompletedResponse {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw SubscriptionError.malformed
+        }
+        let status = (root["status"] as? String ?? "unknown").lowercased()
+        if status == "failed" {
+            let errObj = root["error"] as? [String: Any]
+            let msg = (errObj?["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ParsedCompletedResponse(status: status, events: [], errorMessage: msg?.isEmpty == false ? msg : "云端后台任务执行失败。")
+        }
+        if status == "cancelled" {
+            return ParsedCompletedResponse(status: status, events: [], errorMessage: "云端后台任务已取消。")
+        }
+        guard ["completed", "incomplete", "in_progress", "queued"].contains(status) else {
+            return ParsedCompletedResponse(status: status, events: [], errorMessage: nil)
+        }
+
+        var events: [StreamEvent] = []
+        var toolIndex = 0
+        var hasMessageText = false
+
+        for (outIdx, item) in (root["output"] as? [[String: Any]] ?? []).enumerated() {
+            let itemType = item["type"] as? String ?? ""
+            switch itemType {
+            case "reasoning":
+                if let itemData = try? JSONSerialization.data(withJSONObject: item),
+                   let value = try? JSONDecoder().decode(JSONValue.self, from: itemData) {
+                    events.append(StreamEvent(subscriptionItems: [value]))
+                }
+                if let summaryParts = item["summary"] as? [[String: Any]] {
+                    let texts = summaryParts.compactMap { ($0["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                    if !texts.isEmpty {
+                        events.append(StreamEvent(reasoning: texts.joined(separator: "\n\n")))
+                    }
+                }
+            case "message":
+                var messageText = ""
+                var sources: [WebSource] = []
+                for part in item["content"] as? [[String: Any]] ?? [] {
+                    if let text = part["text"] as? String, !text.isEmpty {
+                        messageText += text
+                    }
+                    for ann in part["annotations"] as? [[String: Any]] ?? [] {
+                        if let src = parseCitation(ann) { sources.append(src) }
+                    }
+                }
+                if !messageText.isEmpty || !sources.isEmpty {
+                    if !messageText.isEmpty { hasMessageText = true }
+                    events.append(StreamEvent(content: messageText, webSources: sources))
+                }
+            case "function_call":
+                let ns = item["namespace"] as? String
+                if let id = item["call_id"] as? String,
+                   let name = item["name"] as? String,
+                   (ns == nil || ns == "" || ns == "study") {
+                    let args = item["arguments"] as? String ?? ""
+                    events.append(StreamEvent(toolCalls: [.init(index: toolIndex, id: id, name: name, arguments: args)]))
+                    toolIndex += 1
+                }
+            case "web_search_call":
+                let id = (item["id"] as? String) ?? "openai-web-\(outIdx)"
+                let action = item["action"] as? [String: Any]
+                let query = (action?["query"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let title = (query.map { !$0.isEmpty } == true) ? "ChatGPT 联网搜索：\(query!)" : "ChatGPT 原生联网搜索完成"
+                var sources: [WebSource] = []
+                for entry in action?["sources"] as? [[String: Any]] ?? [] {
+                    if let src = parseCitation(entry) { sources.append(src) }
+                }
+                events.append(StreamEvent(webSources: sources, toolActivity: ToolActivity(id: id, title: title, status: .done, detail: nil, kind: "web")))
+            case "image_generation_call":
+                let id = (item["id"] as? String) ?? "openai-img-\(outIdx)"
+                let b64 = (item["result"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let images = b64.isEmpty ? [] : [b64]
+                let actStatus: ToolActivity.Status = images.isEmpty ? .failed : .done
+                let title = images.isEmpty ? "未能获取生成的图片" : "图片已生成（临时预览，可点击存相册）"
+                events.append(StreamEvent(toolActivity: ToolActivity(id: id, title: title, status: actStatus, detail: nil, kind: "image"), generatedImageBase64: images))
+            default:
+                break
+            }
+        }
+
+        if !hasMessageText, let fallbackText = root["output_text"] as? String, !fallbackText.isEmpty {
+            events.append(StreamEvent(content: fallbackText))
+        }
+
+        var usage: TokenUsage?
+        if let u = root["usage"] as? [String: Any],
+           let input = u["input_tokens"] as? Int,
+           let output = u["output_tokens"] as? Int {
+            let details = u["input_tokens_details"] as? [String: Any]
+            let cached = details?["cached_tokens"] as? Int
+            usage = TokenUsage(promptTokens: input, completionTokens: output, cachedTokens: cached)
+        }
+        if status == "completed" || status == "incomplete" {
+            events.append(StreamEvent(usage: usage, finishReason: status == "incomplete" ? "length" : "stop", isDone: true))
+        }
+        return ParsedCompletedResponse(status: status, events: events, errorMessage: nil)
     }
 }

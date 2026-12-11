@@ -9,6 +9,8 @@ struct SettingsView: View {
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var profile: ProfileStore
     @Environment(\.dismiss) private var dismiss
+    @AppStorage(BackgroundExecutionSettings.cloudBackgroundKey) private var cloudBackground = true
+    @AppStorage(BackgroundExecutionSettings.keepAwakeKey) private var keepAwake = false
     @State private var draftSettings = AppSettings()
     @State private var draftKey = ""
     @State private var backupURL: URL?
@@ -305,6 +307,18 @@ struct SettingsView: View {
     private var chatPage: some View {
         page("聊天与指令", saves: true) {
                     Section {
+                        Toggle("云端后台托管（OpenAI / ChatGPT 订阅）", isOn: $cloudBackground)
+                        Toggle("生成回答时保持屏幕常亮（适合 DeepSeek 长文）", isOn: $keepAwake)
+                            .onChange(of: keepAwake) { _, _ in store.refreshIdleTimerLock() }
+                    } header: { Text("后台不断线与长任务") } footer: {
+                        Text("支持的 Responses 服务会在云端保存任务，回到前台自动同步。服务不支持时改用普通连接。DeepSeek 等直连服务切到后台可能暂停，回到前台可继续生成。")
+                    }
+                    Section {
+                        GovernanceControls { draftSettings = store.settings }
+                    } footer: {
+                        Text("开启后，AI 可管理应用设置、指令、项目、记忆和未锁定的对话。保留最近 20 次内政修改供撤回。仅聊天模式仍禁用工具。")
+                    }
+                    Section {
                         Picker("辅助调用", selection: Binding(get: { draftSettings.auxiliaryProviderPolicy ?? .deepSeek }, set: { draftSettings.auxiliaryProviderPolicy = $0 }).selectionFeedback()) {
                             ForEach(AuxiliaryProviderPolicy.allCases) { Text($0.title).tag($0) }
                         }
@@ -319,7 +333,7 @@ struct SettingsView: View {
                         Toggle("长对话提醒浓缩", isOn: Binding(get: { draftSettings.offersCompaction },
                             set: { draftSettings.compactionOffer = $0 }).selectionFeedback()).tint(Ink.seal)
                     } header: { Text("省钱") } footer: {
-                        Text("\((draftSettings.auxiliaryProviderPolicy ?? .deepSeek).detail)\n「先判断再取用」：DeepSeek 回答前，先判断这句话要不要联网、查项目资料或翻以前的对话，取到的内容直接附上，回答本身不带工具，上下文缓存更容易命中。要生成文件、下载、整理文件、跑代码、动 GitHub，或消息里带链接时照常用工具；纯角色扮演不做判断。判断默认用 GPT 6.2 Sol（走订阅额度，最多等 8 秒），订阅用不了时自动改用 DeepSeek Flash。")
+                        Text("\((draftSettings.auxiliaryProviderPolicy ?? .deepSeek).detail)\n「先判断再取用」：DeepSeek 回答前，先判断这句话要不要联网、查项目资料或翻以前的对话，取到的内容直接附上，回答本身不带工具，上下文缓存更容易命中。要生成文件、下载、整理文件、跑代码、动 GitHub，或消息里带链接时照常用工具；纯角色扮演不做判断。判断优先用 GPT 6.3，未提供时使用 Sol（走订阅额度，最多等 8 秒），订阅用不了时自动改用 DeepSeek Flash。")
                     }
                     Section {
                         Toggle("猜你回复", isOn: Binding(get: { draftSettings.shouldSuggestReplies },
@@ -1138,5 +1152,18 @@ private struct RequestUsageDebugView: View {
         }
         .navigationTitle("请求用量调试")
         .onAppear { entries = RequestUsageTrace.rows() }
+    }
+}
+
+struct GovernanceControls: View {
+    @EnvironmentObject private var store: AppStore
+    @AppStorage(SermoGovernance.enabledKey) private var enabled = true
+    var onUndo: () -> Void = {}
+    var body: some View {
+        Toggle("AI 全权内政模式（应用管家）", isOn: $enabled).tint(Ink.seal)
+        Button("撤回 AI 最近一次内政修改（可撤回 \(store.governanceUndoCount) 步）") {
+            if store.undoLastGovernanceChange() { onUndo() }
+        }
+        .disabled(store.governanceUndoCount == 0)
     }
 }

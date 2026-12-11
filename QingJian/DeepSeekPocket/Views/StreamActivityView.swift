@@ -1,15 +1,13 @@
 import SwiftUI
 
 // One quiet line under an answer that is still coming: Sermo's flower breathing, and
-// while nothing is written yet, what is happening (with light passing over the words)
-// and for how long (the seconds roll over rather than jump).
+// while nothing is written yet, what is happening and for how long (static monospaced seconds,
+// decoupled from AppStore so ticking never redraws the entire chat history).
 struct StreamActivityView: View {
-    @EnvironmentObject private var store: AppStore
+    @ObservedObject var tracker: StreamProgressTracker
     let message: ChatMessage
     var foregroundWork = true
-    var threadID: UUID? = nil
     @Environment(\.flowerMessageID) private var flowerTarget
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.motionLowPower) private var lowPower
     @Environment(\.motionVisible) private var motionVisible
     @Environment(\.scenePhase) private var scenePhase
@@ -17,23 +15,34 @@ struct StreamActivityView: View {
     private var phase: ChatStreamPhase {
         if !message.content.isEmpty { return .answering }
         if !message.reasoning.isEmpty { return .thinking }
-        return store.generationProgress?.phase ?? .connecting
-    }
-
-    private var awaitingApproval: Bool {
-        guard let approval = store.pendingApproval else { return false }
-        return approval.threadID == (threadID ?? store.activeThreadID)
+        return tracker.progress?.phase ?? .connecting
     }
 
     var body: some View {
         let currentPhase = phase
-        let markLive = foregroundWork && !awaitingApproval && !store.isAgentPaused
+        let markLive = foregroundWork
         Group {
             if currentPhase == .connecting || currentPhase == .waiting {
                 let timerActive = motionVisible && scenePhase == .active
                 let interval = lowPower ? Motion.Work.lowPowerTimerInterval : Motion.Work.timerInterval
-                TimelineView(.animation(minimumInterval: interval, paused: !timerActive)) { timeline in
-                    connectingContent(at: timeline.date, phase: currentPhase, markLive: markLive && timerActive)
+                HStack(alignment: .top, spacing: Space.s) {
+                    ThinkingMark(live: markLive && timerActive && flowerTarget != message.id, size: Motion.Flower.working, phaseID: message.id)
+                        .modifier(FlowerLanding(id: message.id))
+                        .padding(.top, 2)
+                    TimelineView(.animation(minimumInterval: interval, paused: !timerActive)) { timeline in
+                        let seconds = max(0, Int(timeline.date.timeIntervalSince(message.createdAt)))
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text("\(currentPhase.title) · \(seconds) 秒")
+                                .font(TypeScale.caption)
+                                .monospacedDigit()
+                            if seconds >= 30 {
+                                Text(currentPhase == .connecting
+                                     ? "尚未收到服务器响应，可以停止，或到设置运行实际对话测试。"
+                                     : "连接已建立，模型还没有开始返回内容。你可以停止后关闭思考再试。")
+                                .font(TypeScale.tiny)
+                            }
+                        }
+                    }
                 }
                 .transition(.opacity)
             } else if currentPhase != .thinking {
@@ -45,35 +54,9 @@ struct StreamActivityView: View {
         }
         .foregroundStyle(Ink.ink3)
         .padding(.vertical, Space.xs)
-        .animation(Motion.fade.motionSafe, value: currentPhase == .answering)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(currentPhase.title)
         .accessibilityIdentifier("stream-activity")
-    }
-
-    private func connectingContent(at date: Date, phase currentPhase: ChatStreamPhase, markLive: Bool) -> some View {
-        let seconds = max(0, Int(date.timeIntervalSince(message.createdAt)))
-        return VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: Space.s) {
-                ThinkingMark(live: markLive && flowerTarget != message.id, size: Motion.Flower.working, phaseID: message.id)
-                    .modifier(FlowerLanding(id: message.id))
-                HStack(spacing: 0) {
-                    Text(currentPhase.title)
-                    Text(" · ")
-                    Text("\(seconds)").contentTransition(reduceMotion ? .opacity : .numericText(countsDown: false))
-                    Text(" 秒")
-                }
-                .font(TypeScale.caption).monospacedDigit()
-                .animation(reduceMotion ? Motion.fade : Motion.snappy, value: seconds)
-            }
-            if seconds >= 30 {
-                Text(currentPhase == .connecting
-                     ? "尚未收到服务器响应，可以停止，或到设置运行实际对话测试。"
-                     : "连接已建立，模型还没有开始返回内容。你可以停止后关闭思考再试。")
-                .font(TypeScale.tiny)
-                .transition(.rise)
-            }
-        }
     }
 }
 
@@ -86,6 +69,6 @@ struct LiveMessageRow<Row: View>: View {
     @ViewBuilder let row: (ChatMessage) -> Row
     var body: some View {
         row(live.applied(to: message))
-            .onChange(of: live.content) { _, _ in onGrow(live) }
+            .onChange(of: live.contentCount) { _, _ in onGrow(live) }
     }
 }

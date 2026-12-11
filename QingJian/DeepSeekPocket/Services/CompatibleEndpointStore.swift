@@ -125,6 +125,7 @@ final class CompatibleEndpointStore: ObservableObject {
 
     func stream(
         _ request: ChatRequest,
+        cloudBackground: Bool = false,
         onProgress: (@MainActor (ChatStreamProgress) -> Void)? = nil,
         onEvent: @escaping @MainActor (StreamEvent) -> Void
     ) async throws {
@@ -139,9 +140,30 @@ final class CompatibleEndpointStore: ObservableObject {
             wireProtocol: configuration.resolvedWireProtocol(),
             reasoningEffort: configuration.resolvedReasoningEffort(),
             maxOutputTokens: configuration.resolvedMaxOutputTokens(),
-            preset: configuration.activePreset
+            preset: configuration.activePreset,
+            cloudBackground: cloudBackground
         ).stream(request, onProgress: onProgress, onEvent: onEvent)
         status = "在线"
         issue = nil
+    }
+
+    func fetchResponse(id: String) async throws -> Data {
+        let url = try configuration.validatedURL()
+        return try await CompatibleEndpointClient(
+            baseURL: url,
+            model: configuration.activeModel,
+            key: activeAPIKey,
+            preset: configuration.activePreset
+        ).fetchResponse(id: id)
+    }
+
+    func cancelResponse(id: String) async {
+        guard let url = try? configuration.validatedURL() else { return }
+        await CompatibleEndpointClient(
+            baseURL: url,
+            model: configuration.activeModel,
+            key: activeAPIKey,
+            preset: configuration.activePreset
+        ).cancelResponse(id: id)
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 
 enum ChatStreamPhase: String, Sendable {
     case connecting, waiting, thinking, answering, complete
@@ -21,6 +22,19 @@ struct ChatStreamProgress: Sendable {
     func diagnostic(model: String) -> String {
         "服务：api.deepseek.com\n模型：\(model)\n阶段：\(phase.rawValue)\n等待：\(elapsedSeconds) 秒\n接收：\(receivedBytes) 字节\nHTTP：\(httpStatus.map(String.init) ?? "尚未收到")"
     }
+}
+
+/// Isolated progress publisher so per-second connection/waiting updates only refresh the
+/// compact `StreamActivityView` row instead of invalidating the entire `AppStore` tree.
+@MainActor
+final class StreamProgressTracker: ObservableObject {
+    let objectWillChange = ObservableObjectPublisher()
+    var progress: ChatStreamProgress? {
+        willSet {
+            if progress?.phase != newValue?.phase { objectWillChange.send() }
+        }
+    }
+    var lastDiagnostic: String?
 }
 
 struct ChatConnectionFailure: LocalizedError, Sendable {

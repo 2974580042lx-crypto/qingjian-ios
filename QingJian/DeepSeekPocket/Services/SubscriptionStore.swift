@@ -63,6 +63,7 @@ final class SubscriptionStore: NSObject, ObservableObject, ASWebAuthenticationPr
     private let preview = ProcessInfo.processInfo.arguments.contains("--ui-preview")
     // Some models refuse a thinking summary; after one refusal we stop asking for it.
     private var summaryRefused = false
+    private var backgroundRefused = false
     func title(for slug: String) -> String { models.first(where: { $0.slug == slug })?.displayName ?? slug }
     func availableEfforts(for slug: String) -> [SubscriptionEffort] {
         models.first(where: { $0.slug == slug })?.availableEfforts ?? ([.automatic] + SubscriptionEffort.defaultCodexTiers)
@@ -263,6 +264,7 @@ final class SubscriptionStore: NSObject, ObservableObject, ASWebAuthenticationPr
     // sending anything, the request is repeated once without it.
     func stream(request: ChatRequest, model: String, effort: SubscriptionEffort, summary: Bool = false,
                 nativeWebSearch: Bool = false, nativeImageGeneration: Bool = false,
+                cloudBackground: Bool = false,
                 onProgress: @escaping @MainActor (ChatStreamProgress) -> Void,
                 onEvent: @escaping @MainActor (StreamEvent) -> Void) async throws {
         guard connected && !reauthenticationRequired else { throw SubscriptionError.notConnected }
@@ -275,11 +277,13 @@ final class SubscriptionStore: NSObject, ObservableObject, ASWebAuthenticationPr
         try Task.checkCancellation()
         guard models.contains(where: { $0.slug == model }) else { throw SubscriptionError.modelUnavailable }
         let asksSummary = summary && !summaryRefused
+        let asksBackground = cloudBackground && !backgroundRefused
         let received = ReceivedFlag()
         do {
             try await api.stream(
                 SubscriptionRequest(request: request, model: model, effort: effort, summary: asksSummary,
-                                    nativeWebSearch: nativeWebSearch, nativeImageGeneration: nativeImageGeneration),
+                                    nativeWebSearch: nativeWebSearch, nativeImageGeneration: nativeImageGeneration,
+                                    cloudBackground: asksBackground),
                 accessToken: access,
                 onProgress: onProgress
             ) { event in received.value = true; onEvent(event) }
@@ -289,7 +293,8 @@ final class SubscriptionStore: NSObject, ObservableObject, ASWebAuthenticationPr
                 let refreshedAccess = try await validAccessToken(forceRefresh: true)
                 try await api.stream(
                     SubscriptionRequest(request: request, model: model, effort: effort, summary: asksSummary,
-                                        nativeWebSearch: nativeWebSearch, nativeImageGeneration: nativeImageGeneration),
+                                        nativeWebSearch: nativeWebSearch, nativeImageGeneration: nativeImageGeneration,
+                                        cloudBackground: asksBackground),
                     accessToken: refreshedAccess,
                     onProgress: onProgress,
                     onEvent: onEvent
@@ -298,14 +303,38 @@ final class SubscriptionStore: NSObject, ObservableObject, ASWebAuthenticationPr
                 observe(retryError)
                 throw friendlyBuiltInError(retryError, nativeWebSearch: nativeWebSearch, nativeImageGeneration: nativeImageGeneration, effort: effort)
             }
-        } catch SubscriptionError.service(_, 400) where asksSummary && !received.value {
-            summaryRefused = true
+        } catch SubscriptionError.service(_, 400) where (asksBackground || asksSummary) && !received.value {
+            let nextSummary: Bool
+            let nextBackground: Bool
+            if asksBackground {
+                backgroundRefused = true
+                nextSummary = asksSummary
+                nextBackground = false
+            } else {
+                summaryRefused = true
+                nextSummary = false
+                nextBackground = asksBackground
+            }
             do {
                 try await api.stream(
-                    SubscriptionRequest(request: request, model: model, effort: effort, summary: false,
-                                        nativeWebSearch: nativeWebSearch, nativeImageGeneration: nativeImageGeneration),
+                    SubscriptionRequest(request: request, model: model, effort: effort, summary: nextSummary,
+                                        nativeWebSearch: nativeWebSearch, nativeImageGeneration: nativeImageGeneration,
+                                        cloudBackground: nextBackground),
                     accessToken: access, onProgress: onProgress, onEvent: onEvent
                 )
+            } catch SubscriptionError.service(_, 400) where nextSummary && !received.value {
+                summaryRefused = true
+                do {
+                    try await api.stream(
+                        SubscriptionRequest(request: request, model: model, effort: effort, summary: false,
+                                            nativeWebSearch: nativeWebSearch, nativeImageGeneration: nativeImageGeneration,
+                                            cloudBackground: false),
+                        accessToken: access, onProgress: onProgress, onEvent: onEvent
+                    )
+                } catch let retryError {
+                    observe(retryError)
+                    throw friendlyBuiltInError(retryError, nativeWebSearch: nativeWebSearch, nativeImageGeneration: nativeImageGeneration, effort: effort)
+                }
             } catch let retryError {
                 observe(retryError)
                 throw friendlyBuiltInError(retryError, nativeWebSearch: nativeWebSearch, nativeImageGeneration: nativeImageGeneration, effort: effort)
@@ -314,6 +343,21 @@ final class SubscriptionStore: NSObject, ObservableObject, ASWebAuthenticationPr
             observe(error)
             throw friendlyBuiltInError(error, nativeWebSearch: nativeWebSearch, nativeImageGeneration: nativeImageGeneration, effort: effort)
         }
+    }
+
+    func fetchResponse(id: String) async throws -> Data {
+        let access = try await validAccessToken()
+        do {
+            return try await api.fetchResponse(id: id, accessToken: access)
+        } catch SubscriptionError.service(_, 401) {
+            let refreshed = try await validAccessToken(forceRefresh: true)
+            return try await api.fetchResponse(id: id, accessToken: refreshed)
+        }
+    }
+
+    func cancelResponse(id: String) async {
+        guard let access = try? await validAccessToken() else { return }
+        await api.cancelResponse(id: id, accessToken: access)
     }
 
     private func friendlyBuiltInError(_ error: Error, nativeWebSearch: Bool, nativeImageGeneration: Bool, effort: SubscriptionEffort) -> Error {

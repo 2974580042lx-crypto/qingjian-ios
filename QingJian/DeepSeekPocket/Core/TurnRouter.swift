@@ -54,6 +54,7 @@ enum TurnRouter {
 
     /// Words that clearly ask for the agent tools; no model call is needed to see it.
     static let toolWords = [
+        "云盘缓存", "合订本", "考点", "真题", "逐题解析", "章节", "正则", "内政", "管家", "诊断", "偏好", "修改设置", "调设置", "记忆", "记住", "提示词", "聊天记录", "对话记录", "项目", "技能", "手册", "工作区", "附件", "压缩包", "脚注", "目录", "扫描件", "渲染", "沙盒", "zip", "sermo", "epub", "ocr",
         "word文档", "word 文档", "docx", "excel", "xlsx", "pdf", "ppt", "表格", "文档", "生成文件", "导出", "做成文件",
         "github", "仓库", "commit", "云盘", "google drive", "代码", "运行代码", "跑一下", "脚本", "编程", "调试",
         "画图", "生图", "画一张", "网页文件", "html",
@@ -154,15 +155,21 @@ enum TurnRouterModel: String, Codable, CaseIterable, Identifiable, Sendable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .gptSol: return "GPT 6.2 Sol（订阅）"
+        case .gptSol: return "GPT 6.3 / Sol（订阅）"
         case .flash: return "DeepSeek Flash"
         }
     }
 
-    /// The subscription model to ask, from those the subscription offers: 6.2 Sol, else the
+    /// Prefer 6.3 when listed, then 6.2 Sol, then the
     /// newest Sol, else nil (then Flash decides).
     static func solSlug(in models: [SubscriptionModel]) -> String? {
+        resolvedSubscriptionModel(in: models)
+    }
+
+    static func resolvedSubscriptionModel(in models: [SubscriptionModel]) -> String? {
         func text(_ model: SubscriptionModel) -> String { (model.slug + " " + model.displayName).lowercased() }
+        if let latest = models.first(where: { text($0).contains("6.3") && text($0).contains("sol") })
+            ?? models.first(where: { text($0).contains("6.3") }) { return latest.slug }
         if let exact = models.first(where: { text($0).contains("6.2") && text($0).contains("sol") }) { return exact.slug }
         return models.last(where: { text($0).contains("sol") })?.slug
     }

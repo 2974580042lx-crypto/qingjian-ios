@@ -1,5 +1,6 @@
 import Foundation
 import Compression
+import CoreFoundation
 
 /// Streaming, low-memory ZIP / ZIP64 reader backed by `FileHandle` (or `Data` for small buffers).
 /// Reads only the Central Directory and decompresses entries on demand, enforcing size limits
@@ -104,7 +105,7 @@ final class StreamZipReader {
         guard !entry.isEncrypted else {
             throw ImportFailure("压缩包中的「\(entry.name)」已加密，无法读取。")
         }
-        guard entry.uncompressedSize <= UInt64(maxBytes) else {
+        guard maxBytes >= 0, entry.uncompressedSize <= UInt64(maxBytes) else {
             let mb = maxBytes / (1024 * 1024)
             throw ImportFailure("「\(entry.name)」解压后超过 \(mb) MB 上限，已跳过。")
         }
@@ -127,11 +128,11 @@ final class StreamZipReader {
 
         switch entry.method {
         case 0:
+            guard entry.compressedSize == entry.uncompressedSize else { throw ImportFailure("ZIP 存储条目长度异常。") }
             return compressed
         case 8:
-            let clampedExpected = Int(min(entry.uncompressedSize, UInt64(maxBytes)))
-            if clampedExpected == 0 && compressed.isEmpty { return Data() }
-            return try Self.inflate(compressed, expectedSize: max(clampedExpected, 4096), maxBytes: maxBytes, name: entry.name)
+            if entry.uncompressedSize == 0 { return Data() }
+            return try Self.inflate(compressed, expectedSize: Int(entry.uncompressedSize), maxBytes: maxBytes, name: entry.name)
         default:
             throw ImportFailure("「\(entry.name)」使用了不支持的压缩算法（method \(entry.method)）。")
         }
@@ -208,7 +209,7 @@ final class StreamZipReader {
             guard offset + 46 + nameLen + extraLen <= cdData.count else { break }
             let nameRange = (offset + 46)..<(offset + 46 + nameLen)
             let nameBytes = cdData.subdata(in: nameRange)
-            let name = String(data: nameBytes, encoding: .utf8) ?? String(decoding: nameBytes, as: UTF8.self)
+            let name = decodeEntryName(nameBytes, flags: flags)
 
             if compressedSize == 0xFFFFFFFF || uncompressedSize == 0xFFFFFFFF || localOffset == 0xFFFFFFFF {
                 let extraStart = offset + 46 + nameLen
@@ -263,25 +264,38 @@ final class StreamZipReader {
         }
     }
 
-    private static func inflate(_ compressed: Data, expectedSize: Int, maxBytes: Int, name: String) throws -> Data {
-        var capacity = min(max(expectedSize, 1024), maxBytes)
-        while true {
-            var output = Data(count: capacity)
-            let written = output.withUnsafeMutableBytes { target -> Int in
-                compressed.withUnsafeBytes { source -> Int in
-                    guard let dst = target.bindMemory(to: UInt8.self).baseAddress,
-                          let src = source.bindMemory(to: UInt8.self).baseAddress else { return 0 }
-                    return compression_decode_buffer(dst, capacity, src, compressed.count, nil, COMPRESSION_ZLIB)
-                }
-            }
-            guard written > 0 else {
-                throw ImportFailure("「\(name)」解压失败，文件可能已损坏。")
-            }
-            if written < capacity || capacity >= maxBytes {
-                return output.prefix(written)
-            }
-            capacity = min(capacity * 2, maxBytes)
+    static func decodeEntryName(_ bytes: Data, flags: UInt16) -> String {
+        if (flags & 0x0800) != 0, let utf8 = String(data: bytes, encoding: .utf8) {
+            return utf8
         }
+        if let utf8 = String(data: bytes, encoding: .utf8) {
+            return utf8
+        }
+        // Fallback for Windows/China ZIP tools that write GBK/GB18030 filenames without UTF-8 flag (bit 11).
+        for rawEncoding: UInt32 in [0x0632, 0x0A06, 0x0A03] {
+            let enc = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(rawEncoding)))
+            if let decoded = String(data: bytes, encoding: enc) {
+                return decoded
+            }
+        }
+        return String(data: bytes, encoding: .isoLatin1) ?? String(decoding: bytes, as: UTF8.self)
+    }
+
+    private static func inflate(_ compressed: Data, expectedSize: Int, maxBytes: Int, name: String) throws -> Data {
+        guard expectedSize > 0, expectedSize <= maxBytes else { throw ImportFailure("ZIP 解压长度异常。") }
+        // One spare byte distinguishes an exact fit from output truncated by a forged size.
+        let capacity = expectedSize + 1
+        var output = Data(count: capacity)
+        let written = output.withUnsafeMutableBytes { target -> Int in
+            compressed.withUnsafeBytes { source -> Int in
+                guard let dst = target.bindMemory(to: UInt8.self).baseAddress,
+                      let src = source.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+                return compression_decode_buffer(dst, capacity, src, compressed.count, nil, COMPRESSION_ZLIB)
+            }
+        }
+        guard written == expectedSize else { throw ImportFailure("「\(name)」解压长度不符，文件可能已损坏。") }
+        output.removeLast()
+        return output
     }
 
     // MARK: - Little-Endian Readers

@@ -45,7 +45,7 @@ for file in sorted((ROOT / "DeepSeekPocket/Resources").glob("*")):
     ref = add("resource:" + path, "PBXFileReference", lastKnownFileType="file", path=path, sourceTree="SOURCE_ROOT")
     extra_resource_refs.append(ref)
     extra_resource_builds.append(add("resource-build:" + path, "PBXBuildFile", fileRef=ref))
-product_ref = add("Product", "PBXFileReference", explicitFileType="wrapper.application", includeInIndex=0, path="DeepSeekPocket.app", sourceTree="BUILT_PRODUCTS_DIR")
+product_ref = add("Product", "PBXFileReference", explicitFileType="wrapper.application", includeInIndex=0, path="Sermo.app", sourceTree="BUILT_PRODUCTS_DIR")
 source_phase = add("Sources", "PBXSourcesBuildPhase", buildActionMask=2147483647, files=source_builds, runOnlyForDeploymentPostprocessing=0)
 resource_phase = add("Resources", "PBXResourcesBuildPhase", buildActionMask=2147483647, files=[asset_build] + extra_resource_builds, runOnlyForDeploymentPostprocessing=0)
 framework_phase = add("Frameworks", "PBXFrameworksBuildPhase", buildActionMask=2147483647, files=[], runOnlyForDeploymentPostprocessing=0)
@@ -72,11 +72,11 @@ for name in ["Debug", "Release"]:
         project_settings["SWIFT_ACTIVE_COMPILATION_CONDITIONS"] = "DEBUG"
     target_settings = {
         "PRODUCT_BUNDLE_IDENTIFIER": "com.xiaolong.qingjian",
-        "PRODUCT_NAME": "DeepSeekPocket",
+        "PRODUCT_NAME": "Sermo",
         "INFOPLIST_FILE": "DeepSeekPocket/Info.plist",
         "GENERATE_INFOPLIST_FILE": "NO",
-        "MARKETING_VERSION": "1.49.0",
-        "CURRENT_PROJECT_VERSION": "97",
+        "MARKETING_VERSION": "1.50.0",
+        "CURRENT_PROJECT_VERSION": "98",
         "OTHER_LDFLAGS": ["$(inherited)", "-lsqlite3"],
         "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
         "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
@@ -93,7 +93,7 @@ project_list = add("ProjectConfigs", "XCConfigurationList", buildConfigurations=
 target_list = add("TargetConfigs", "XCConfigurationList", buildConfigurations=target_configs, defaultConfigurationIsVisible=0, defaultConfigurationName="Release")
 target = add("Target", "PBXNativeTarget", buildConfigurationList=target_list,
              buildPhases=[source_phase, framework_phase, resource_phase], buildRules=[], dependencies=[],
-             name="QingJian", productName="DeepSeekPocket", productReference=product_ref,
+             name="QingJian", productName="Sermo", productReference=product_ref,
              productType="com.apple.product-type.application")
 ui_ref = add("UITestSource", "PBXFileReference", lastKnownFileType="sourcecode.swift", path="UITests/NavigationUITests.swift", sourceTree="SOURCE_ROOT")
 ui_build = add("UITestBuild", "PBXBuildFile", fileRef=ui_ref)
@@ -141,7 +141,7 @@ body = "\n".join(f"\t\t{key} = {render(value)};" for key, value in sorted(object
 (project_dir / "project.pbxproj").write_text("// !$*UTF8*$!\n{\n\tarchiveVersion = 1;\n\tclasses = {};\n\tobjectVersion = 56;\n\tobjects = {\n" + body + "\n\t};\n\trootObject = " + project + ";\n}\n", encoding="utf-8")
 scheme_dir = project_dir / "xcshareddata" / "xcschemes"
 scheme_dir.mkdir(parents=True, exist_ok=True)
-reference = f'<BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="{target}" BuildableName="DeepSeekPocket.app" BlueprintName="QingJian" ReferencedContainer="container:QingJian.xcodeproj"/>'
+reference = f'<BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="{target}" BuildableName="Sermo.app" BlueprintName="QingJian" ReferencedContainer="container:QingJian.xcodeproj"/>'
 ui_reference = f'<BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="{ui_target}" BuildableName="QingJianUITests.xctest" BlueprintName="QingJianUITests" ReferencedContainer="container:QingJian.xcodeproj"/>'
 (scheme_dir / "QingJian.xcscheme").write_text(f'''<?xml version="1.0" encoding="UTF-8"?>
 <Scheme LastUpgradeVersion="1600" version="1.3">

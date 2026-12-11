@@ -123,6 +123,16 @@ enum IncomingFile {
                 copied = true
             } catch {}
         }
+        if !copied {
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                do { try FileManager.default.copyItem(at: url, to: target) }
+                catch { try Data(contentsOf: url, options: .mappedIfSafe).write(to: target, options: .atomic) }
+                copied = true
+            } catch {
+                try? FileManager.default.removeItem(at: folder)
+            }
+        }
         // The system's own inbox copy (older "Open in" path) is ours to clear.
         if copied, url.pathComponents.contains("Inbox"),
            let documents = try? FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: false),
@@ -130,6 +140,18 @@ enum IncomingFile {
             try? FileManager.default.removeItem(at: url)
         }
         return copied ? target : nil
+    }
+
+    static func cleanupTempCopy(_ url: URL) {
+        let tmpPath = FileManager.default.temporaryDirectory.standardizedFileURL.path
+        let target = url.standardizedFileURL
+        guard target.path.hasPrefix(tmpPath + "/") else { return }
+        let parent = target.deletingLastPathComponent()
+        if parent.lastPathComponent.hasPrefix("Incoming-") {
+            try? FileManager.default.removeItem(at: parent)
+        } else {
+            try? FileManager.default.removeItem(at: target)
+        }
     }
 
     static func cleanupStaleTempFolders(olderThan age: TimeInterval = 3600) {

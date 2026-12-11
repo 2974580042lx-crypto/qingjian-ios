@@ -136,11 +136,12 @@ enum TypeScale {
 enum InkAppearance {
     @MainActor static func apply() {
         let ink = UIColor(Ink.ink)
-        let large = UIFont.systemFont(ofSize: 20, weight: .semibold)
-        let inline = UIFont.systemFont(ofSize: 20, weight: .semibold)
+        let base = UIFont.systemFont(ofSize: 20, weight: .semibold)
+        let large = UIFontMetrics(forTextStyle: .largeTitle).scaledFont(for: base)
+        let inline = UIFontMetrics(forTextStyle: .headline).scaledFont(for: base)
         func update(_ bar: UINavigationBar) {
-            bar.largeTitleTextAttributes = [.font: UIFontMetrics(forTextStyle: .largeTitle).scaledFont(for: large), .foregroundColor: ink]
-            bar.titleTextAttributes = [.font: UIFontMetrics(forTextStyle: .headline).scaledFont(for: inline), .foregroundColor: ink]
+            bar.largeTitleTextAttributes = [.font: large, .foregroundColor: ink]
+            bar.titleTextAttributes = [.font: inline, .foregroundColor: ink]
         }
         update(UINavigationBar.appearance())
         // Appearance proxies affect future bars. Refresh existing bars in place
@@ -173,7 +174,11 @@ struct AppBackground: View { var body: some View { Ink.paper.ignoresSafeArea() }
 struct ClearGlass: ViewModifier {
     var radius: CGFloat = 28
     func body(content: Content) -> some View {
-        content.glassEffect(.regular.interactive(), in: .rect(cornerRadius: radius))
+        if Motion.reduced {
+            content.background(Ink.card, in: RoundedRectangle(cornerRadius: radius))
+        } else {
+            content.glassEffect(.regular.interactive(), in: .rect(cornerRadius: radius))
+        }
     }
 }
 
@@ -200,7 +205,7 @@ struct PressAppearance: ViewModifier {
     func body(content: Content) -> some View {
         content.scaleEffect(pressed && !reduced ? scale : 1)
             .opacity(pressed ? Motion.Press.opacity : 1)
-            .animation(pressed ? Motion.pressDown : Motion.pressUp, value: pressed)
+            .animation(reduced ? nil : (pressed ? Motion.pressDown : Motion.pressUp), value: pressed)
     }
 }
 extension ButtonStyle where Self == PressFeedbackStyle {

@@ -49,6 +49,7 @@ struct QingJianApp: App {
                     }
                     if phase == .active {
                         store.reloadAfterUnlockIfNeeded()
+                        store.resumePendingBackgroundResponseIfNeeded()
                         profile.reloadIfNeeded()
                         store.autoBackupIfNeeded()
                         store.refreshColabEndpoint()

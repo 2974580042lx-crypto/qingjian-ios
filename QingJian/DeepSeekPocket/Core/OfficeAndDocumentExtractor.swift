@@ -106,7 +106,7 @@ enum OfficeAndDocumentExtractor {
 
         let notesEntries = reader.entries
             .filter { !$0.isDirectory && $0.name.lowercased().hasPrefix("ppt/notesslides/notesslide") && $0.name.lowercased().hasSuffix(".xml") }
-        let notesMap = Dictionary(uniqueKeysWithValues: notesEntries.map { (numericOrder($0.name), $0) })
+        let notesMap = Dictionary(notesEntries.map { (numericOrder($0.name), $0) }, uniquingKeysWith: { first, _ in first })
 
         var pages: [String] = []
         for (idx, entry) in slideEntries.enumerated() {
@@ -151,7 +151,7 @@ enum OfficeAndDocumentExtractor {
         return xml
     }
 
-    private static func numericOrder(_ path: String) -> Int {
+    static func numericOrder(_ path: String) -> Int {
         let digits = path.components(separatedBy: CharacterSet.decimalDigits.inverted).joined()
         return Int(digits) ?? 0
     }
@@ -159,7 +159,7 @@ enum OfficeAndDocumentExtractor {
 
 // MARK: - XML Parsers
 
-private final class DOCXParser: NSObject, XMLParserDelegate {
+final class DOCXParser: NSObject, XMLParserDelegate {
     private let data: Data
     private var output = ""
     private var inText = false
@@ -167,7 +167,8 @@ private final class DOCXParser: NSObject, XMLParserDelegate {
     private var inRow = false
     private var firstCellInRow = true
 
-    init(data: Data) { self.data = data }
+    private let paginated: Bool
+    init(data: Data, paginated: Bool = false) { self.data = data; self.paginated = paginated }
 
     func parse() -> String {
         let parser = XMLParser(data: data)
@@ -193,8 +194,10 @@ private final class DOCXParser: NSObject, XMLParserDelegate {
             }
         case "tab":
             if deletedDepth == 0 { output += "\t" }
+        case "lastRenderedPageBreak":
+            if paginated && deletedDepth == 0 { output += "\u{c}" }
         case "br", "cr":
-            if deletedDepth == 0 { output += "\n" }
+            if deletedDepth == 0 { output += paginated && wordAttribute("type", in: attributeDict) == "page" ? "\u{c}" : "\n" }
         case "tr":
             inRow = true
             firstCellInRow = true
@@ -228,7 +231,7 @@ private final class DOCXParser: NSObject, XMLParserDelegate {
     }
 }
 
-private final class DOCXNotesParser: NSObject, XMLParserDelegate {
+final class DOCXNotesParser: NSObject, XMLParserDelegate {
     private let data: Data
     private let noteElement: String
     private let labelPrefix: String
@@ -256,7 +259,7 @@ private final class DOCXNotesParser: NSObject, XMLParserDelegate {
         if local == noteElement {
             let noteType = (wordAttribute("type", in: attributeDict) ?? "").lowercased()
             let id = wordAttribute("id", in: attributeDict) ?? ""
-            if noteType.contains("separator") || isReservedWordNoteID(id) {
+            if noteType.contains("separator") || (noteElement == "comment" ? id.isEmpty : isReservedWordNoteID(id)) {
                 currentID = nil
             } else {
                 currentID = id
@@ -331,7 +334,7 @@ private func isReservedWordNoteID(_ id: String) -> Bool {
     id.isEmpty || id == "0" || id == "-1"
 }
 
-private final class XLSXSharedStringsParser: NSObject, XMLParserDelegate {
+final class XLSXSharedStringsParser: NSObject, XMLParserDelegate {
     private let data: Data
     private var strings: [String] = []
     private var current = ""
@@ -371,7 +374,7 @@ private final class XLSXSharedStringsParser: NSObject, XMLParserDelegate {
     }
 }
 
-private final class XLSXWorkbookParser: NSObject, XMLParserDelegate {
+final class XLSXWorkbookParser: NSObject, XMLParserDelegate {
     private let data: Data
     private var names: [String] = []
 
@@ -391,10 +394,14 @@ private final class XLSXWorkbookParser: NSObject, XMLParserDelegate {
     }
 }
 
-private final class XLSXSheetParser: NSObject, XMLParserDelegate {
+final class XLSXSheetParser: NSObject, XMLParserDelegate {
     private let data: Data
     private let sharedStrings: [String]
     private var rows: [[String]] = []
+    private(set) var references: [[String]] = []
+    private(set) var rowNumbers: [Int] = []
+    private var refs: [String] = []
+    private var rowNumber = 0
     private var currentRow: [String] = []
     private var cellType = ""
     private var cellValue = ""
@@ -418,7 +425,10 @@ private final class XLSXSheetParser: NSObject, XMLParserDelegate {
         switch local {
         case "row":
             currentRow = []
+            refs = []
+            rowNumber = Int(attributeDict["r"] ?? "") ?? (rows.count + 1)
         case "c":
+            refs.append(attributeDict["r"] ?? "R\(rowNumber)C\(refs.count + 1)")
             cellType = attributeDict["t"] ?? ""
             cellValue = ""
         case "v":
@@ -450,13 +460,15 @@ private final class XLSXSheetParser: NSObject, XMLParserDelegate {
             }
         case "row":
             rows.append(currentRow)
+            references.append(refs)
+            rowNumbers.append(rowNumber)
         default:
             break
         }
     }
 }
 
-private final class PPTXSlideParser: NSObject, XMLParserDelegate {
+final class PPTXSlideParser: NSObject, XMLParserDelegate {
     private let data: Data
     private var output = ""
     private var inText = false

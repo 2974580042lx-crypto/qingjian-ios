@@ -185,8 +185,9 @@ struct InkText: View {
     @Environment(\.motionLowPower) private var lowPower
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.motionVisible) private var motionVisible
+    @AppStorage(Motion.lightweightKey) private var lightweightMotion = false
 
-    private var canInk: Bool { !reduceMotion && !lowPower && scenePhase == .active && motionVisible }
+    private var canInk: Bool { !lightweightMotion && !reduceMotion && !lowPower && scenePhase == .active && motionVisible && length <= 480 }
 
     var body: some View {
         let _ = wake
@@ -212,8 +213,8 @@ struct InkText: View {
         Group {
             if let timeline, !timeline.isSettled(at: now) {
                 // A new chunk re-runs this body with the advanced timeline; between chunks
-                // only the clock moves.
-                TimelineView(.animation) { frame in
+                // only the clock moves. Throttled to 24fps to save CPU/battery on long answers.
+                TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { frame in
                     text.textRenderer(InkRenderer(timeline: timeline, time: frame.date.timeIntervalSinceReferenceDate))
                 }
             } else {

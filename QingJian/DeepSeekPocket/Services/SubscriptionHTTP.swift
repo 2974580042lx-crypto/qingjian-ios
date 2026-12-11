@@ -72,18 +72,18 @@ final class SubscriptionHTTP: @unchecked Sendable {
         request.httpBody = Data(values.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value.addingPercentEncoding(withAllowedCharacters: allowed)!)" }.joined(separator: "&").utf8)
         return try SubscriptionTokens.decode(await fetch(request))
     }
-    private func get(_ url: URL, accessToken: String? = nil) async throws -> Data {
+    private func get(_ url: URL, accessToken: String? = nil, limit: Int = 2 * 1024 * 1024) async throws -> Data {
         var request = URLRequest(url: url, timeoutInterval: 30)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let accessToken { request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization") }
-        return try await fetch(request)
+        return try await fetch(request, limit: limit)
     }
-    private func fetch(_ request: URLRequest) async throws -> Data {
+    private func fetch(_ request: URLRequest, limit: Int = 2 * 1024 * 1024) async throws -> Data {
         let (data, response) = try await session.data(for: request)
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else { throw SubscriptionError.malformed }
         guard (200..<300).contains(http.statusCode) else { throw SubscriptionError.response(data, status: http.statusCode) }
-        guard data.count <= 2 * 1024 * 1024 else { throw SubscriptionError.malformed }
+        guard data.count <= limit else { throw SubscriptionError.malformed }
         return data
     }
     func models(accessToken: String) async throws -> [SubscriptionModel] {
@@ -130,15 +130,33 @@ final class SubscriptionHTTP: @unchecked Sendable {
                     await onProgress(progress)
                     last = now
                 }
-                await deliver(event)
+                if event.remoteResponseID == nil || payload.background == true { await deliver(event) }
                 if event.isDone { break }
             }
         }
-        if !decoder.completed, let event = try decoder.finish() { await deliver(event) }
+        if !decoder.completed, let event = try decoder.finish() { if event.remoteResponseID == nil || payload.background == true { await deliver(event) } }
         try Task.checkCancellation()
         guard decoder.completed else { throw SubscriptionError.incomplete }
         progress.phase = .complete; progress.elapsedSeconds = Int(ProcessInfo.processInfo.systemUptime - start)
         await onProgress(progress)
+    }
+
+    func fetchResponse(id: String, accessToken: String) async throws -> Data {
+        let cleanID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanID.isEmpty, let url = URL(string: "https://api.openai.com/v1/responses/\(cleanID)") else {
+            throw SubscriptionError.malformed
+        }
+        return try await get(url, accessToken: accessToken, limit: 32 * 1024 * 1024)
+    }
+
+    func cancelResponse(id: String, accessToken: String) async {
+        let cleanID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanID.isEmpty, let url = URL(string: "https://api.openai.com/v1/responses/\(cleanID)/cancel") else { return }
+        var request = URLRequest(url: url, timeoutInterval: 15)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        _ = try? await session.data(for: request)
     }
 }
 

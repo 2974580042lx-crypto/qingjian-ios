@@ -774,6 +774,7 @@ struct ProjectFilesView: View {
                 var importedCount = 0
                 var lines: [String] = []
                 defer {
+                    for url in urls { IncomingFile.cleanupTempCopy(url) }
                     importingLibrary = false
                     libraryTask = nil
                     libraryProgress = ""
@@ -822,6 +823,7 @@ struct ProjectFilesView: View {
             var imported = 0
             var lines: [String] = []
             defer {
+                for url in urls { IncomingFile.cleanupTempCopy(url) }
                 importing = false; importTask = nil; importProgress = ""; importFeedback.fraction = nil
                 importReport = "已导入 \(imported) / \(urls.count) 份资料。\n\n" + lines.joined(separator: "\n\n")
                 importFeedback.receipt = imported == urls.count && imported > 0 && !Task.isCancelled ? importReport : nil

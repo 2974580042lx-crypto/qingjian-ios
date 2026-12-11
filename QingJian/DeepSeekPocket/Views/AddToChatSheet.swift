@@ -640,6 +640,9 @@ struct AddToChatSheet: View {
     private var permissionSubPage: some View {
         let current = store.permissionPolicy(for: threadID)
         return VStack(spacing: 10) {
+            GovernanceControls()
+                .font(TypeScale.caption)
+                .padding(.horizontal, Space.m)
             ForEach(ToolPermissionPolicy.allCases) { option in
                 let selected = (current == option)
                 Button {

@@ -8,7 +8,11 @@ import UIKit
 /// blurs while it moves. With 减弱动态效果 on in iOS Settings, things fade instead of
 /// travelling, and nothing loops.
 enum Motion {
-    @MainActor static var reduced: Bool { UIAccessibility.isReduceMotionEnabled }
+    static let lightweightKey = "sermo.motion.lightweight"
+    @MainActor static var reduced: Bool { isLightweight || ProcessInfo.processInfo.isLowPowerModeEnabled }
+    @MainActor static var isLightweight: Bool {
+        UserDefaults.standard.bool(forKey: lightweightKey) || UIAccessibility.isReduceMotionEnabled
+    }
 
     static let pressDown = Animation.spring(response: 0.16, dampingFraction: 0.94)
     static let pressUp = Animation.spring(response: 0.19, dampingFraction: 0.86)
@@ -208,7 +212,7 @@ struct ArriveModifier: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
-        let visible = started ? shown : !active
+        let visible = Motion.reduced || (started ? shown : !active)
         content
             .opacity(visible ? 1 : 0)
             .offset(y: visible || reduceMotion ? 0 : distance)
@@ -217,6 +221,7 @@ struct ArriveModifier: ViewModifier {
     }
 
     private func start() {
+        guard !Motion.reduced else { started = true; shown = true; return }
         var still = Transaction()
         still.disablesAnimations = true
         withTransaction(still) { started = true; shown = false }
@@ -253,12 +258,12 @@ struct ShimmerModifier: ViewModifier {
 
     @State private var epoch: Date?
     @State private var ending: Date?
-    private var permitted: Bool { !reduceMotion && !lowPower && scenePhase == .active && motionVisible }
+    private var permitted: Bool { !Motion.isLightweight && !reduceMotion && !lowPower && scenePhase == .active && motionVisible }
 
     func body(content: Content) -> some View {
         content.mask {
             if permitted, let epoch {
-                TimelineView(.animation(minimumInterval: 1.0 / 30)) { frame in
+                TimelineView(.animation(minimumInterval: 1.0 / 15)) { frame in
                     let now = frame.date
                     let elapsed = max(0, now.timeIntervalSince(epoch))
                     let coast = ending.map { min(Motion.Work.settle, max(0, now.timeIntervalSince($0))) } ?? 0
@@ -532,7 +537,7 @@ struct StepChangeFeedback: ViewModifier {
 private struct RetryExit: ViewModifier {
     let visible: Bool
     func body(content: Content) -> some View {
-        content.opacity(visible ? 1 : 0).blur(radius: visible ? 0 : Motion.Message.retryBlur)
+        content.opacity(visible ? 1 : 0)
             .offset(y: visible ? 0 : -Motion.Message.retryLift)
     }
 }

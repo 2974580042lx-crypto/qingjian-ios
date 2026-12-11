@@ -407,6 +407,7 @@ struct ProjectFilesSheet: View {
                 var ok = 0
                 var lines: [String] = []
                 defer {
+                    for url in urls { IncomingFile.cleanupTempCopy(url) }
                     importing = false
                     importTask = nil
                     importProgress = ""

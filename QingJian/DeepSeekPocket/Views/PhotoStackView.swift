@@ -531,6 +531,6 @@ private struct ChatThumbnail: View {
 private struct LoadingPhotoEffect: ViewModifier {
     let visible: Bool
     func body(content: Content) -> some View {
-        content.blur(radius: visible ? 0 : Motion.Photo.blur).opacity(visible ? 1 : 0)
+        content.opacity(visible ? 1 : 0)
     }
 }

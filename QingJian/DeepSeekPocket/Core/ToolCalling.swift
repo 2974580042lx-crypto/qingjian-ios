@@ -179,6 +179,8 @@ struct ProjectToolAccess {
             if project != nil { specs += ProjectLibraryTools.specs }
             specs += DocumentStudioTools.specs
             specs += SandboxTools.specs
+            specs += WorkspaceReaderTools.specs
+            specs += SermoGovernanceTools.specs(emperorEnabled: SermoGovernance.isEnabled)
             specs += FileTools.workspaceSpecs
             if project?.webTools ?? webDefault { specs += FileTools.downloadSpecs }
         }
@@ -211,6 +213,14 @@ enum ToolLoop {
     static let maxRounds = 8
     /// Longest tool result handed back to the model, in characters.
     static let resultCharacterLimit = 30_000
+
+    // Reader pages carry offsets. Clipping their wrapper again loses characters between pages.
+    static func output(_ text: String, for name: String) -> String {
+        switch name {
+        case "drive_read", "drive_grep", "document_read", "workspace_manage": return text
+        default: return clipped(text)
+        }
+    }
 
     static func clipped(_ text: String) -> String {
         guard text.count > resultCharacterLimit else { return text }

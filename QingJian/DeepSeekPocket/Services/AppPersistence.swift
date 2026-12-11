@@ -15,6 +15,9 @@ final class AppPersistence: @unchecked Sendable {
     private let safetyDirectory: URL
     let file: URL
     private let queue = DispatchQueue(label: "com.xiaolong.qingjian.persistence", qos: .utility)
+    private let bgLock = NSLock()
+    private var pendingBackgroundSnapshot: AppSnapshot?
+    private var isBackgroundWriteRunning = false
     private var lastNonEmptyThreadCount = 0
     var onBackgroundError: (@Sendable (String) -> Void)?
 
@@ -56,9 +59,29 @@ final class AppPersistence: @unchecked Sendable {
         try queue.sync { try write(snapshot, allowShrink: allowShrink) }
     }
     func saveInBackground(_ snapshot: AppSnapshot) {
+        bgLock.lock()
+        pendingBackgroundSnapshot = snapshot
+        let shouldStart = !isBackgroundWriteRunning
+        if shouldStart { isBackgroundWriteRunning = true }
+        bgLock.unlock()
+        guard shouldStart else { return }
+
         queue.async { [self] in
-            do { try write(snapshot, allowShrink: false) }
-            catch { onBackgroundError?(error.localizedDescription) }
+            while true {
+                bgLock.lock()
+                let next = pendingBackgroundSnapshot
+                pendingBackgroundSnapshot = nil
+                if next == nil {
+                    isBackgroundWriteRunning = false
+                    bgLock.unlock()
+                    break
+                }
+                bgLock.unlock()
+                if let next {
+                    do { try write(next, allowShrink: false) }
+                    catch { onBackgroundError?(error.localizedDescription) }
+                }
+            }
         }
     }
     private static var atomicWriteOptions: Data.WritingOptions {
@@ -146,5 +169,77 @@ final class AppPersistence: @unchecked Sendable {
             .appendingPathComponent("Sermo备份-\(formatter.string(from: Date())).json")
         try snapshot.encoded(pretty: true, isLocalStore: false).write(to: url, options: Self.atomicWriteOptions)
         return url
+    }
+}
+
+struct StreamingDraftRecord: Codable, Equatable, Sendable {
+    let threadID: UUID
+    let messageID: UUID
+    let content: String
+    let reasoning: String
+    let thinkingSeconds: Int?
+    let updatedAt: Date
+}
+
+/// Single-flight lightweight draft checkpoint written during long responses so Sermo never copies
+/// or re-encodes the full `conversations.json` database every few seconds.
+enum StreamingDraftRecovery {
+    private static let queue = DispatchQueue(label: "com.xiaolong.qingjian.streamingDraft", qos: .utility)
+    private static let lock = NSLock()
+    private static var pending: (record: StreamingDraftRecord, url: URL)?
+    private static var writing = false
+
+    static func defaultURL() -> URL {
+        let support = (try? FileManager.default.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        )) ?? FileManager.default.temporaryDirectory
+        return support.appendingPathComponent("QingJian/streaming-draft.json")
+    }
+
+    static func saveLatest(_ record: StreamingDraftRecord, to customURL: URL? = nil) {
+        let targetURL = customURL ?? defaultURL()
+        lock.lock()
+        pending = (record, targetURL)
+        let shouldStart = !writing
+        if shouldStart { writing = true }
+        lock.unlock()
+        guard shouldStart else { return }
+
+        queue.async {
+            while true {
+                lock.lock()
+                let job = pending
+                pending = nil
+                if job == nil {
+                    writing = false
+                    lock.unlock()
+                    break
+                }
+                lock.unlock()
+                if let job, let data = try? JSONEncoder().encode(job.record) {
+                    try? FileManager.default.createDirectory(at: job.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try? data.write(to: job.url, options: .atomic)
+                }
+            }
+        }
+    }
+
+    static func load(from customURL: URL? = nil) -> StreamingDraftRecord? {
+        let url = customURL ?? defaultURL()
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(StreamingDraftRecord.self, from: data)
+    }
+
+    static func clear(at customURL: URL? = nil) {
+        let url = customURL ?? defaultURL()
+        lock.lock()
+        pending = nil
+        lock.unlock()
+        queue.async {
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 }

@@ -7,7 +7,7 @@ enum ThinkingSteps {
         text.components(separatedBy: "\n\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
     }
     // Longer paragraphs are cut to four lines in the timeline and open in full.
-    static func isLong(_ step: String) -> Bool { step.count > 70 }
+    static func isLong(_ step: String) -> Bool { step.prefix(71).count > 70 }
 }
 
 // Holds no store, so finished messages do not redraw while another answer streams.
@@ -30,7 +30,8 @@ struct ThinkingRow: View {
                 ThinkingMark(live: live && flowerTarget != message.id, size: Motion.Flower.working, tint: live ? Ink.seal : Ink.ink3.opacity(0.8), phaseID: message.id)
                     .modifier(FlowerLanding(id: message.id))
                 if live {
-                    line(head: snippet.isEmpty ? "正在思考…" : snippet)
+                    let preview = snippet
+                    line(head: preview.isEmpty ? "正在思考…" : preview)
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .transition(.opacity)
@@ -78,6 +79,7 @@ struct ThinkingMark: View {
     @Environment(\.motionLowPower) private var lowPower
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.motionVisible) private var motionVisible
+    @AppStorage(Motion.lightweightKey) private var lightweightMotion = false
     @State private var born = Date()
     @State private var stoppedAt: Date?
     @State private var restAngle: Double = 0
@@ -89,16 +91,16 @@ struct ThinkingMark: View {
     private static let settle: Double = Motion.Work.settle            // seconds to come to rest
     private static let bloom: Double = 0.95             // seconds to unfold
 
-    private var clockPermitted: Bool { !reduceMotion && !lowPower && scenePhase == .active && motionVisible }
+    private var clockPermitted: Bool { !lightweightMotion && !reduceMotion && !lowPower && scenePhase == .active && motionVisible }
 
     var body: some View {
         let _ = restTick
         Group {
             if !clockPermitted {
-                let fixedAngle: Double = reduceMotion ? 0 : (stoppedAt != nil ? restAngle + Self.turn * Self.settle / 2 : restAngle)
+                let fixedAngle: Double = (reduceMotion || lightweightMotion) ? 0 : (stoppedAt != nil ? restAngle + Self.turn * Self.settle / 2 : restAngle)
                 canvas(at: Date(), still: true, fixedAngle: fixedAngle)
             } else if needsClock {
-                TimelineView(.animation) { frame in canvas(at: frame.date) }
+                TimelineView(.animation(minimumInterval: 1.0 / 16.0)) { frame in canvas(at: frame.date) }
             } else {
                 canvas(at: Date())
             }
@@ -353,7 +355,13 @@ struct ThinkingSheet: View {
             }
             ThinkingTimeline(steps: ThinkingSteps.split(translated), live: false)
         } else {
-            ThinkingTimeline(steps: ThinkingSteps.split(message.reasoning), live: live, phaseID: message.id)
+            if live && message.reasoning.utf8.count > 12_000 {
+                Text("生成中显示最近一段，完成后可查看全部思考。").font(TypeScale.tiny).foregroundStyle(Ink.ink3)
+                Text(verbatim: String(message.reasoning.suffix(3000))).readingStyle(adjustment: -2)
+                    .lineSpacing(6).foregroundStyle(Ink.ink)
+            } else {
+                ThinkingTimeline(steps: ThinkingSteps.split(message.reasoning), live: live, phaseID: message.id)
+            }
         }
     }
 
@@ -373,8 +381,9 @@ struct ThinkingTimeline: View {
     let live: Bool
     var phaseID: UUID? = nil
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(steps.indices, id: \.self) { index in
+                let step = steps[index]
                 let last = index == steps.count - 1
                 Group {
                     if ThinkingSteps.isLong(step) {

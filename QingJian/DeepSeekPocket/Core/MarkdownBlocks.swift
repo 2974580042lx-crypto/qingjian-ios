@@ -31,12 +31,13 @@ enum MarkdownBlock: Equatable, Sendable {
     nonisolated(unsafe) private static var chunkCache: [String: [MarkdownBlock]] = [:]
     private static let chunkLock = NSLock()
     private static func cachedChunk(_ chunk: String) -> [MarkdownBlock] {
+        guard chunk.utf8.count <= 8192 else { return parseChunk(chunk) }
         chunkLock.lock()
         if let hit = chunkCache[chunk] { chunkLock.unlock(); return hit }
         chunkLock.unlock()
         let parsed = parseChunk(chunk)
         chunkLock.lock()
-        if chunkCache.count > 600 { chunkCache.removeAll(keepingCapacity: true) }
+        if chunkCache.count >= 256 { chunkCache.removeAll(keepingCapacity: true) }
         chunkCache[chunk] = parsed
         chunkLock.unlock()
         return parsed

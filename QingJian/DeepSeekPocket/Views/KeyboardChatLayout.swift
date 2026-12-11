@@ -140,7 +140,7 @@ struct KeyboardChatLayout<Transcript: View, Composer: View>: UIViewControllerRep
 
         fileprivate func prepareSwap(direction: CGFloat?) {
             clearSwap()
-            guard let direction, viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive,
+            guard !Motion.reduced, let direction, viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive,
                   let layer = transcriptHost.view.snapshotView(afterScreenUpdates: false) else { return }
             layer.frame = transcriptHost.view.frame
             layer.isUserInteractionEnabled = false
@@ -179,15 +179,26 @@ struct KeyboardChatLayout<Transcript: View, Composer: View>: UIViewControllerRep
 
         @objc private func keyboardChanged() {
             view.setNeedsLayout()
-            DispatchQueue.main.async { [weak self] in self?.view.layoutIfNeeded() }
         }
 
         private weak var transcriptScroll: UIScrollView?
         private var sizeObservation: NSKeyValueObservation?
         private func configureTranscriptScroll() {
             if transcriptScroll == nil || transcriptScroll?.window == nil {
-                transcriptScroll = firstScrollView(in: transcriptHost.view)
-                sizeObservation = transcriptScroll?.observe(\.contentSize, options: [.new]) { [weak self] _, _ in
+                let candidate = firstScrollView(in: transcriptHost.view)
+                guard candidate !== transcriptScroll else { return }
+                transcriptScroll = candidate
+                if let scroll = candidate {
+                    scroll.contentInsetAdjustmentBehavior = .never
+                    scroll.topEdgeEffect.isHidden = false
+                    scroll.topEdgeEffect.style = .soft
+                    scroll.bottomEdgeEffect.isHidden = false
+                    scroll.bottomEdgeEffect.style = .soft
+                    scroll.alwaysBounceHorizontal = false
+                    scroll.showsHorizontalScrollIndicator = false
+                }
+                sizeObservation = transcriptScroll?.observe(\.contentSize, options: [.old, .new]) { [weak self] _, change in
+                    guard change.oldValue != change.newValue else { return }
                     Task { @MainActor [weak self] in self?.viewIfLoaded?.setNeedsLayout() }
                 }
             }
@@ -195,13 +206,6 @@ struct KeyboardChatLayout<Transcript: View, Composer: View>: UIViewControllerRep
             if outgoing != nil && (scroll.isTracking || scroll.isDragging) {
                 clearSwap()
             }
-            scroll.contentInsetAdjustmentBehavior = .never
-            scroll.topEdgeEffect.isHidden = false
-            scroll.topEdgeEffect.style = .soft
-            scroll.bottomEdgeEffect.isHidden = false
-            scroll.bottomEdgeEffect.style = .soft
-            scroll.alwaysBounceHorizontal = false
-            scroll.showsHorizontalScrollIndicator = false
             if abs(scroll.contentOffset.x) > 0.5,
                !scroll.isTracking,
                !scroll.isDragging,
@@ -251,8 +255,10 @@ struct KeyboardChatLayout<Transcript: View, Composer: View>: UIViewControllerRep
                 if abs(obstructed - lastReportedObstruction) > 0.5 || abs(covered - lastCoveredHeight) > 0.5 {
                     lastReportedObstruction = obstructed
                     lastCoveredHeight = covered
-                    let callback = onBottomObstructionChange
-                    DispatchQueue.main.async { callback(obstructed, covered) }
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.lastReportedObstruction == obstructed, self.lastCoveredHeight == covered else { return }
+                        self.onBottomObstructionChange(obstructed, covered)
+                    }
                 }
             }
         }

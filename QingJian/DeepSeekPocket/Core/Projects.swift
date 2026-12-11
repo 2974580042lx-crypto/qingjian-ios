@@ -272,14 +272,7 @@ enum DocumentTextImporter {
     static let maximumZipBytes = ZipProjectExtractor.maximumZipBytes
     static let maximumPDFPages = 1000
     static let maximumLibraryPDFPages = 3000
-    static var allowedContentTypes: [UTType] {
-        var types: [UTType] = [.data, .text, .sourceCode, .archive, .pdf, .plainText, .json, .xml, .rtf]
-        let extraExts = ["ips", "crash", "docx", "xlsx", "pptx", "epub", "md", "plist", "pbxproj", "xcconfig", "xcstrings", "yaml", "yml", "toml", "log"]
-        for ext in extraExts {
-            if let ut = UTType(filenameExtension: ext) { types.append(ut) }
-        }
-        return types
-    }
+    static var allowedContentTypes: [UTType] { [.item, .content, .data] }
 
     private static let developerAndTextExtensions: Set<String> = [
         "txt", "text", "md", "markdown", "csv", "tsv", "log", "ips", "crash",
@@ -320,11 +313,39 @@ enum DocumentTextImporter {
         let ext = url.pathExtension.lowercased()
         let fileNameLower = url.lastPathComponent.lowercased()
         let isPDF = ext == "pdf"
-        let isZIP = ext == "zip"
         let isOfficeOrEbook = ["docx", "xlsx", "pptx", "rtf", "epub"].contains(ext)
+        var isZIP = (ext == "zip" || ext == "cbz")
+        if !isZIP && !isPDF && !isOfficeOrEbook && ext != "sermobackup" {
+            isZIP = hasZIPMagicHeader(url)
+        }
         let isSupportedText = ext.isEmpty || developerAndTextExtensions.contains(ext) || extensionlessTextNames.contains(fileNameLower)
 
+        let isLibraryMode = maxCharacters > ChatProject.documentCharacterLimit
+        func binaryAttachment() throws -> ImportedTextDocument {
+            try Task.checkCancellation()
+            var result: Result<ImportedTextDocument, Error>?
+            var error: NSError?
+            NSFileCoordinator().coordinate(readingItemAt: url, options: .withoutChanges, error: &error) { local in
+                result = Result {
+                    let info = try local.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .isSymbolicLinkKey])
+                    guard info.isRegularFile == true, info.isSymbolicLink != true, let size = info.fileSize else {
+                        throw ImportFailure("请选择普通文件。")
+                    }
+                    guard size <= 100 * 1024 * 1024 else { throw ImportFailure("附件超过 100 MB 上限。") }
+                    guard let path = mirrorAttachmentToWorkspace(local, preferredName: url.lastPathComponent) else {
+                        throw ImportFailure("附件未能保存到工作区，请检查可用空间。")
+                    }
+                    let text = "附件：\(url.lastPathComponent)\n大小：\(size) 字节\n扩展名：\(ext.isEmpty ? "无" : ext)\n工作区路径：\(path)\n未提取正文，可按需使用 workspace_manage、archive_read 或 sandbox_run_js 读取。"
+                    return ImportedTextDocument(name: url.lastPathComponent, text: text, warnings: [])
+                }
+            }
+            if let error { throw error }
+            guard let result else { throw ImportFailure("附件读取失败。") }
+            return try result.get()
+        }
+
         guard isPDF || isZIP || isOfficeOrEbook || isSupportedText else {
+            if !isLibraryMode { return try binaryAttachment() }
             throw ImportFailure("暂不支持 .\(ext) 格式；支持代码/日志/配置、PDF、ZIP、Word/Excel/PPT、RTF 和 EPUB。")
         }
 
@@ -332,7 +353,6 @@ enum DocumentTextImporter {
         let name = String((originalName.isEmpty ? "导入的资料" : originalName).prefix(200))
         var warnings: [String] = originalName.count > 200 ? ["资料名称超过200字，已缩短名称；正文未截断。"] : []
 
-        let isLibraryMode = maxCharacters > ChatProject.documentCharacterLimit
         let textLimitBytes = isLibraryMode ? maximumLibraryTextBytes : maximumTextBytes
         let pdfLimitBytes = isLibraryMode ? maximumLibraryPDFBytes : maximumPDFBytes
 
@@ -340,7 +360,7 @@ enum DocumentTextImporter {
         if isZIP {
             let limit = maximumZipBytes
             var coordinatedError: NSError?
-            var result: Result<ImportedTextDocument, Error>?
+            var result: Result<(ImportedTextDocument, String?), Error>?
             NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: url, options: .withoutChanges, error: &coordinatedError) { local in
                 result = Result {
                     let info = try local.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey])
@@ -350,20 +370,28 @@ enum DocumentTextImporter {
                         throw ImportFailure("ZIP 超过 \(mb) MB 上限。")
                     }
                     let zipBudget = isLibraryMode ? min(maxCharacters, 2_000_000) : min(maxCharacters, ZipProjectExtractor.defaultCharacterBudget)
-                    return try ZipProjectExtractor.extract(url: local, maxCharacters: zipBudget)
+                    let extracted = try ZipProjectExtractor.extract(url: local, maxCharacters: zipBudget)
+                    let mirroredPath = !isLibraryMode ? mirrorAttachmentToWorkspace(local, preferredName: url.lastPathComponent) : nil
+                    return (extracted, mirroredPath)
                 }
             }
             if let coordinatedError { throw ImportFailure("文件未能读取，请确认云盘文件已下载：\(coordinatedError.localizedDescription)") }
             guard let result else { throw ImportFailure("没有读到文件内容，请从「文件」App下载后重试。") }
-            var doc = try result.get()
-            doc = ImportedTextDocument(name: doc.name, text: doc.text, warnings: warnings + doc.warnings)
-            return doc
+            let doc: ImportedTextDocument
+            let mirroredPath: String?
+            do { (doc, mirroredPath) = try result.get() }
+            catch {
+                if !isLibraryMode, SermoFiles.size(of: url) <= 100 * 1024 * 1024 { return try binaryAttachment() }
+                throw error
+            }
+            let finalText = appendWorkspaceMirrorNoteIfNeeded(doc.text, workspaceRelativePath: mirroredPath, maxCharacters: maxCharacters)
+            return ImportedTextDocument(name: doc.name, text: finalText, warnings: warnings + doc.warnings)
         }
 
         let isStreamableOOXML = (ext == "docx" || ext == "xlsx" || ext == "pptx")
         if isStreamableOOXML {
             var coordinatedError: NSError?
-            var streamResult: Result<String, Error>?
+            var streamResult: Result<(String, String?), Error>?
             NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: url, options: .withoutChanges, error: &coordinatedError) { local in
                 streamResult = Result {
                     let info = try local.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey])
@@ -371,26 +399,39 @@ enum DocumentTextImporter {
                     let size = info.fileSize ?? 0
                     guard size > 0 else { throw ImportFailure("这个文件是空的。") }
                     guard size <= textLimitBytes else { throw oversized(false, bytes: textLimitBytes) }
+                    let text: String
                     switch ext {
-                    case "docx": return try OfficeAndDocumentExtractor.extractDOCX(url: local)
-                    case "xlsx": return try OfficeAndDocumentExtractor.extractXLSX(url: local)
-                    case "pptx": return try OfficeAndDocumentExtractor.extractPPTX(url: local)
+                    case "docx": text = try OfficeAndDocumentExtractor.extractDOCX(url: local)
+                    case "xlsx": text = try OfficeAndDocumentExtractor.extractXLSX(url: local)
+                    case "pptx": text = try OfficeAndDocumentExtractor.extractPPTX(url: local)
                     default: throw ImportFailure("不支持的文档格式。")
                     }
+                    let mirroredPath = !isLibraryMode ? mirrorAttachmentToWorkspace(local, preferredName: url.lastPathComponent) : nil
+                    return (text, mirroredPath)
                 }
             }
             if let coordinatedError { throw ImportFailure("文件未能读取，请确认云盘文件已下载：\(coordinatedError.localizedDescription)") }
             guard let streamResult else { throw ImportFailure("没有读到文件内容，请从「文件」App下载后重试。") }
-            let extractedText = try streamResult.get()
+            let extractedText: String
+            let mirroredPath: String?
+            do { (extractedText, mirroredPath) = try streamResult.get() }
+            catch {
+                if !isLibraryMode { return try binaryAttachment() }
+                throw error
+            }
             try Task.checkCancellation()
-            let (finalText, truncWarning) = trimHeadTailIfNeeded(extractedText, maxCharacters: maxCharacters)
+            let (trimmed, truncWarning) = trimHeadTailIfNeeded(extractedText, maxCharacters: maxCharacters)
             if let truncWarning { warnings.append(truncWarning) }
+            let finalText = appendWorkspaceMirrorNoteIfNeeded(trimmed, workspaceRelativePath: mirroredPath, maxCharacters: maxCharacters)
             return ImportedTextDocument(name: name, text: finalText, warnings: warnings)
         }
 
         let limit = isPDF ? pdfLimitBytes : textLimitBytes
+        if !isLibraryMode, SermoFiles.size(of: url) > Int64(limit) {
+            return try binaryAttachment()
+        }
         var coordinatedError: NSError?
-        var result: Result<Data, Error>?
+        var result: Result<(Data, String?), Error>?
         // File-provider URLs may still need to download. Coordinate off the main thread.
         NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: url, options: .withoutChanges, error: &coordinatedError) { local in
             result = Result {
@@ -399,45 +440,60 @@ enum DocumentTextImporter {
                 guard (info.fileSize ?? 0) <= limit else { throw oversized(isPDF, bytes: limit) }
                 let data = try Data(contentsOf: local, options: .mappedIfSafe)
                 guard data.count <= limit else { throw oversized(isPDF, bytes: limit) }
-                return data
+                let shouldMirror = !isLibraryMode && (isPDF || isOfficeOrEbook || data.count > maxCharacters)
+                let mirroredPath = shouldMirror ? mirrorAttachmentToWorkspace(local, preferredName: url.lastPathComponent) : nil
+                return (data, mirroredPath)
             }
         }
         if let coordinatedError { throw ImportFailure("文件未能读取，请确认云盘文件已下载：\(coordinatedError.localizedDescription)") }
         guard let result else { throw ImportFailure("没有读到文件内容，请从「文件」App下载后重试。") }
-        let data = try result.get()
+        let (data, mirroredPath) = try result.get()
         try Task.checkCancellation()
         guard !data.isEmpty else { throw ImportFailure("这个文件是空的。") }
 
         if isOfficeOrEbook {
             let extractedText: String
-            switch ext {
-            case "docx": extractedText = try OfficeAndDocumentExtractor.extractDOCX(data)
-            case "xlsx": extractedText = try OfficeAndDocumentExtractor.extractXLSX(data)
-            case "pptx": extractedText = try OfficeAndDocumentExtractor.extractPPTX(data)
-            case "rtf": extractedText = try OfficeAndDocumentExtractor.extractRTF(data)
-            case "epub":
-                let epub = try OfficeAndDocumentExtractor.extractEPUB(data)
-                extractedText = epub.text
-            default:
-                throw ImportFailure("不支持的文档格式。")
+            do {
+                switch ext {
+                case "docx": extractedText = try OfficeAndDocumentExtractor.extractDOCX(data)
+                case "xlsx": extractedText = try OfficeAndDocumentExtractor.extractXLSX(data)
+                case "pptx": extractedText = try OfficeAndDocumentExtractor.extractPPTX(data)
+                case "rtf": extractedText = try OfficeAndDocumentExtractor.extractRTF(data)
+                case "epub":
+                    let epub = try OfficeAndDocumentExtractor.extractEPUB(data)
+                    extractedText = epub.text
+                default:
+                    throw ImportFailure("不支持的文档格式。")
+                }
+            } catch {
+                if !isLibraryMode { return try binaryAttachment() }
+                throw error
             }
-            let (finalText, truncWarning) = trimHeadTailIfNeeded(extractedText, maxCharacters: maxCharacters)
+            let (trimmed, truncWarning) = trimHeadTailIfNeeded(extractedText, maxCharacters: maxCharacters)
             if let truncWarning { warnings.append(truncWarning) }
+            let finalText = appendWorkspaceMirrorNoteIfNeeded(trimmed, workspaceRelativePath: mirroredPath, maxCharacters: maxCharacters)
             return ImportedTextDocument(name: name, text: finalText, warnings: warnings)
         }
 
         let hasPDFHeader = data.prefix(1024).range(of: Data("%PDF-".utf8)) != nil
+        if !isLibraryMode && isPDF != hasPDFHeader { return try binaryAttachment() }
         if isPDF && !hasPDFHeader { throw ImportFailure("这个文件没有有效的PDF文件头，请确认已下载完整，且不是改了扩展名的其他文件。") }
         if !isPDF && hasPDFHeader { throw ImportFailure("文件内容实际是PDF，请使用.pdf扩展名后再导入。") }
         if isPDF {
             let extracted = try await readPDF(data, name: name, maxCharacters: maxCharacters, apiKey: apiKey)
             warnings += extracted.warnings
-            return ImportedTextDocument(name: name, text: extracted.text, warnings: warnings)
+            let finalText = appendWorkspaceMirrorNoteIfNeeded(extracted.text, workspaceRelativePath: mirroredPath, maxCharacters: maxCharacters)
+            return ImportedTextDocument(name: name, text: finalText, warnings: warnings)
         }
 
         // Binary plist (.plist / .ips / .mobileprovision etc.)
         if data.starts(with: Array("bplist00".utf8)) {
-            let xml = try OfficeAndDocumentExtractor.decodeBinaryPlist(data)
+            let xml: String
+            do { xml = try OfficeAndDocumentExtractor.decodeBinaryPlist(data) }
+            catch {
+                if !isLibraryMode { return try binaryAttachment() }
+                throw error
+            }
             let (finalText, truncWarning) = trimHeadTailIfNeeded(xml, maxCharacters: maxCharacters)
             if let truncWarning { warnings.append(truncWarning) }
             warnings.append("检测到二进制 plist，已自动转换为 XML 文本。")
@@ -446,10 +502,12 @@ enum DocumentTextImporter {
 
         guard !data.starts(with: [0x50, 0x4B, 0x03, 0x04]), !data.starts(with: Array("{\\rtf".utf8)),
               let decoded = PlainText.decode(data) else {
+            if !isLibraryMode { return try binaryAttachment() }
             throw ImportFailure("无法按文字读取此文件。支持代码、日志、PDF、ZIP、Office 文档及 UTF-8/UTF-16/GB18030/Big5 文字。")
         }
         let normalized = decoded.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         guard !normalized.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) && $0.value != 9 && $0.value != 10 }) else {
+            if !isLibraryMode { return try binaryAttachment() }
             throw ImportFailure("文件中包含无法作为正文读取的二进制控制字符，请检查文件格式。")
         }
         guard !normalized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ImportFailure("文件没有可导入的文字。") }
@@ -462,7 +520,8 @@ enum DocumentTextImporter {
            !prefix.starts(with: [0xFF, 0xFE]), !prefix.starts(with: [0xFE, 0xFF]) {
             warnings.append("已按常见中文旧编码读取，请打开资料核对文字。")
         }
-        return ImportedTextDocument(name: name, text: text, warnings: warnings)
+        let finalText = appendWorkspaceMirrorNoteIfNeeded(text, workspaceRelativePath: mirroredPath, maxCharacters: maxCharacters)
+        return ImportedTextDocument(name: name, text: finalText, warnings: warnings)
     }
 
     private static func trimHeadTailIfNeeded(_ text: String, maxCharacters: Int) -> (String, String?) {
@@ -502,30 +561,34 @@ enum DocumentTextImporter {
         var warnings: [String] = []
 
         if textPages == 0 {
-            guard !cleanKey.isEmpty else {
-                throw ImportFailure("这个PDF没有可提取的文字，可能是扫描件。请先配置 DeepSeek API Key 开启自动 OCR，或先做文字识别后再导入。")
+            var ocrPages: [Int: String] = [:]
+            if !cleanKey.isEmpty {
+                do {
+                    ocrPages = try await DeepSeekOCRClient().recognize(data: data, fileName: "\(name).pdf", mimeType: "application/pdf", key: cleanKey)
+                } catch {
+                    if error is CancellationError || Task.isCancelled { throw error }
+                }
             }
-            let ocrPages = try await DeepSeekOCRClient().recognize(
-                data: data,
-                fileName: "\(name).pdf",
-                mimeType: "application/pdf",
-                key: cleanKey
-            )
-            var recognized = 0
+            let local = !ocrPages.values.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            if local {
+                for index in 0..<min(6, pdf.pageCount) {
+                    try Task.checkCancellation()
+                    if let page = pdf.page(at: index) {
+                        ocrPages[index] = autoreleasepool { try? WorkspaceReaderTools.render(page).text }
+                    }
+                }
+            }
             emptyPages = []
             for index in 0..<pdf.pageCount {
                 let text = (ocrPages[index] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                if text.isEmpty {
-                    emptyPages.append(index + 1)
-                } else {
-                    recognized += 1
-                    pageTexts[index] = text
-                }
+                if text.isEmpty { emptyPages.append(index + 1) }
+                else { pageTexts[index] = text }
             }
-            guard recognized > 0 else {
-                throw ImportFailure("这个PDF没有识别出可读取的文字，可能全是空白页或图像过模糊。")
-            }
-            warnings.append("未检测到内置文字层，已通过 DeepSeek OCR 自动识别文字（\(recognized)/\(pdf.pageCount) 页）。")
+            let recognized = pdf.pageCount - emptyPages.count
+            let library = maxCharacters > ChatProject.documentCharacterLimit
+            if recognized == 0 && library { throw ImportFailure("扫描件未识别出文字，请检查清晰度。") }
+            warnings.append("已使用\(local ? "本机 Vision（最多前 6 页）" : "DeepSeek OCR")，识别出文字 \(recognized)/\(pdf.pageCount) 页。")
+            if local && !library { warnings.append("其余页面可用 document_read 的 render_page 按需查看。") }
         } else if emptyPages.count > textPages && !cleanKey.isEmpty {
             do {
                 let ocrPages = try await DeepSeekOCRClient().recognize(
@@ -562,13 +625,89 @@ enum DocumentTextImporter {
             let content = pageTexts[index] ?? "[本页没有可提取文字，可能是扫描页、图片或空白页。]"
             let section = "【PDF第\(index + 1)页】\n\(content)"
             characterCount += section.count + 2
-            guard characterCount <= maxCharacters else { throw tooLong(maxCharacters) }
+            if characterCount > maxCharacters {
+                if maxCharacters > ChatProject.documentCharacterLimit { throw tooLong(maxCharacters) }
+                warnings.append("PDF 正文较长，已保留前面页面，请用 document_read 继续读取。")
+                break
+            }
             parts.append(section)
         }
         if !emptyPages.isEmpty {
             warnings.append("共\(pdf.pageCount)页，其中\(emptyPages.count)页没有提取到文字，正文已按页标注；这份资料不是完整逐页转写。")
         }
         return (parts.joined(separator: "\n\n"), warnings)
+    }
+
+    private static func hasZIPMagicHeader(_ url: URL) -> Bool {
+        var isZip = false
+        var coordError: NSError?
+        NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: url, options: .withoutChanges, error: &coordError) { local in
+            guard let handle = try? FileHandle(forReadingFrom: local) else { return }
+            defer { try? handle.close() }
+            if let head = try? handle.read(upToCount: 4), head.count == 4 {
+                let bytes = [UInt8](head)
+                isZip = (bytes == [0x50, 0x4B, 0x03, 0x04]) || (bytes == [0x50, 0x4B, 0x05, 0x06])
+            }
+        }
+        return isZip
+    }
+
+    private static func mirrorAttachmentToWorkspace(_ localURL: URL, preferredName: String) -> String? {
+        guard let root = try? SermoFiles.root() else { return nil }
+        guard let inboxDir = try? WorkspaceReaderTools.resolve("导入附件", root: root) else { return nil }
+        do {
+            try FileManager.default.createDirectory(at: inboxDir, withIntermediateDirectories: true)
+            let safe = SermoFiles.safeName(preferredName, fallback: "attachment")
+            var target = inboxDir.appendingPathComponent(safe)
+            let sourceSize = SermoFiles.size(of: localURL)
+            if FileManager.default.fileExists(atPath: target.path) {
+                guard (try? FileManager.default.destinationOfSymbolicLink(atPath: target.path)) == nil else { return nil }
+                if SermoFiles.size(of: target) == sourceSize, FileManager.default.contentsEqual(atPath: localURL.path, andPath: target.path) {
+                    try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: target.path)
+                    return "导入附件/\(target.lastPathComponent)"
+                }
+                target = SermoFiles.uniqueURL(named: safe, in: inboxDir)
+            }
+            try FileManager.default.copyItem(at: localURL, to: target)
+            try FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: target.path)
+            pruneMirroredAttachments(in: inboxDir)
+            return "导入附件/\(target.lastPathComponent)"
+        } catch {
+            return nil
+        }
+    }
+
+    private static func pruneMirroredAttachments(in folder: URL) {
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: folder,
+            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        let files = entries.filter {
+            (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+        }.sorted { lhs, rhs in
+            let d1 = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let d2 = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return d1 > d2
+        }
+        let cutoff = Date().addingTimeInterval(-7 * 86_400)
+        for (index, file) in files.enumerated() {
+            let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if index >= 40 || modified < cutoff {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
+    }
+
+    private static func appendWorkspaceMirrorNoteIfNeeded(_ text: String, workspaceRelativePath: String?, maxCharacters: Int) -> String {
+        guard let workspaceRelativePath, !workspaceRelativePath.isEmpty else { return text }
+        let footer = "\n\n〔原文件已同步存入 Sermo 工作区：\(workspaceRelativePath)，如需查看未展开文件、按页读 PDF 或渲染原页扫描图，可直接调用 archive_read / document_read 工具〕"
+        if text.count + footer.count <= maxCharacters {
+            return text + footer
+        }
+        let keep = max(200, maxCharacters - footer.count - 32)
+        guard keep < text.count else { return text }
+        return String(text.prefix(keep)) + "\n…" + footer
     }
 
     private static func oversized(_ isPDF: Bool, bytes: Int? = nil) -> ImportFailure {

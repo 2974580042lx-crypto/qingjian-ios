@@ -41,7 +41,7 @@ xcodebuild \
   ONLY_ACTIVE_ARCH=NO \
   build
 
-APP_PATH="$BUILD_DIR/DerivedData/Build/Products/Release-iphoneos/DeepSeekPocket.app"
+APP_PATH="$BUILD_DIR/DerivedData/Build/Products/Release-iphoneos/Sermo.app"
 if [[ ! -d "$APP_PATH" ]]; then
   echo "构建没有生成预期的 App。" >&2
   exit 1
@@ -50,7 +50,7 @@ fi
 # This directory is only our generated build output, never user data.
 rm -rf "$BUILD_DIR/Payload"
 mkdir -p "$BUILD_DIR/Payload"
-ditto "$APP_PATH" "$BUILD_DIR/Payload/DeepSeekPocket.app"
+ditto "$APP_PATH" "$BUILD_DIR/Payload/Sermo.app"
 rm -f "$IPA_PATH"
 ditto -c -k --keepParent "$BUILD_DIR/Payload" "$IPA_PATH"
 echo "已生成未签名 IPA：$IPA_PATH"

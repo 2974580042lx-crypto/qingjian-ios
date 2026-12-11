@@ -58,10 +58,10 @@ jobs:
           cd QingJian
           mkdir -p build
           xcodebuild -project QingJian.xcodeproj -scheme QingJian -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$PWD/build/DerivedData" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' ARCHS=arm64 ONLY_ACTIVE_ARCH=NO build
-          APP_PATH="$PWD/build/DerivedData/Build/Products/Release-iphoneos/DeepSeekPocket.app"
+          APP_PATH="$PWD/build/DerivedData/Build/Products/Release-iphoneos/Sermo.app"
           test -d "$APP_PATH"
           mkdir -p build/Payload
-          ditto "$APP_PATH" build/Payload/DeepSeekPocket.app
+          ditto "$APP_PATH" build/Payload/Sermo.app
           ditto -c -k --keepParent build/Payload "build/${{ steps.version.outputs.name }}.ipa"
           shasum -a 256 "build/${{ steps.version.outputs.name }}.ipa"
       - name: Downloadable IPA

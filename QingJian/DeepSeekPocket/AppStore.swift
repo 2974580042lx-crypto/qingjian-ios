@@ -4,14 +4,22 @@ import UIKit
 
 @MainActor
 final class AppStore: ObservableObject {
-    @Published private(set) var threads: [ChatThread] = []
+    @Published var threads: [ChatThread] = []
     @Published var activeThreadID: UUID?
-    @Published private(set) var settings = AppSettings()
+    @Published var settings = AppSettings()
     @Published private(set) var apiKey = ""
-    @Published private(set) var generatingThreadID: UUID?
+    @Published var generatingThreadID: UUID?
     let fileWork = FileWorkDisplay()
-    @Published private(set) var generationProgress: ChatStreamProgress?
-    @Published private(set) var lastConnectionDiagnostic: String?
+    let progressTracker = StreamProgressTracker()
+    var generationProgress: ChatStreamProgress? {
+        get { progressTracker.progress }
+        set { progressTracker.progress = newValue }
+    }
+    var lastConnectionDiagnostic: String? {
+        get { progressTracker.lastDiagnostic }
+        set { progressTracker.lastDiagnostic = newValue }
+    }
+    private var lastDraftCheckpoint = Date.distantPast
     @Published var errorMessage: String?
     @Published var noticeMessage: String?
     @Published var webSearchEnabled = false
@@ -21,7 +29,17 @@ final class AppStore: ObservableObject {
     @Published private(set) var searchingThreadID: UUID?
     @Published private(set) var canPersist = true
     private var persistence: AppPersistence?
-    private var generationTask: Task<Void, Never>?
+    var generationTask: Task<Void, Never>?
+    var activeRemoteResponse: PendingBackgroundResponse?
+    var backgroundRecoveryTask: Task<Void, Never>?
+    var activeFileJobKeepsAwakeCount = 0
+    let governanceUndoStore = GovernanceUndoStore()
+    let globalMemoryStore = GlobalMemoryStore()
+    @Published var governanceUndoCount = 0
+    var pendingRenderedPageImages: [String] = []
+    private var roundPrefixBytes = (content: 0, reasoning: 0)
+    private var explicitStopRequested = false
+    var countedUsageBeforeContinuation: TokenUsage?
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private var lastSave = Date.distantPast
     private var draftSaveTask: Task<Void, Never>?
@@ -43,9 +61,9 @@ final class AppStore: ObservableObject {
     @Published private(set) var translatingThreadID: UUID?
     @Published private(set) var translatingMessageID: UUID?
     @Published private(set) var translationIssue: (threadID: UUID, messageID: UUID, text: String)?
-    @Published private(set) var projects: [ChatProject] = []
-    @Published private(set) var systemPromptPresets: [SystemPromptPreset] = []
-    @Published private(set) var operationManual: OperationManualBook = .defaultBook()
+    @Published var projects: [ChatProject] = []
+    @Published var systemPromptPresets: [SystemPromptPreset] = []
+    @Published var operationManual: OperationManualBook = .defaultBook()
     private var manualStore: OperationManualStore?
     @Published private(set) var usage = UsageLedger()
     // Locked projects opened with Face ID in this session; cleared when the app leaves the foreground.
@@ -921,6 +939,7 @@ final class AppStore: ObservableObject {
         studyCloud.configure(self)
         driveFullBackupObserver = driveFullBackup.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
         driveFullBackup.configure(self)
+        governanceUndoCount = governanceUndoStore.entries.count
         IncomingFile.cleanupStaleTempFolders()
         let start = newChatProjectID
         if let blank = threads.first(where: { $0.messages.isEmpty && ($0.draft ?? "").isEmpty && $0.projectID == start }) {
@@ -932,6 +951,7 @@ final class AppStore: ObservableObject {
             activeThreadID = thread.id
         }
         applyDefaults(of: start)
+        resumePendingBackgroundResponseIfNeeded()
         if !threads.contains(where: { $0.id == activeThreadID }) { activeThreadID = threads.first?.id }
     }
 
@@ -948,6 +968,27 @@ final class AppStore: ObservableObject {
         let known = Set(projects.map(\.id))
         for ti in threads.indices where threads[ti].projectID.map({ !known.contains($0) }) ?? false {
             threads[ti].projectID = nil
+        }
+        if let draft = StreamingDraftRecovery.load(),
+           let ti = threads.firstIndex(where: { $0.id == draft.threadID }),
+           let mi = threads[ti].messages.firstIndex(where: { $0.id == draft.messageID }) {
+            var recoveredNewer = false
+            if draft.content.count > threads[ti].messages[mi].content.count {
+                recoveredNewer = true
+                threads[ti].messages[mi].content = draft.content
+            }
+            if draft.reasoning.count > threads[ti].messages[mi].reasoning.count {
+                recoveredNewer = true
+                threads[ti].messages[mi].reasoning = draft.reasoning
+            }
+            if let sec = draft.thinkingSeconds, threads[ti].messages[mi].thinkingSeconds == nil {
+                threads[ti].messages[mi].thinkingSeconds = sec
+            }
+            if recoveredNewer || threads[ti].messages[mi].state == .streaming {
+                threads[ti].messages[mi].state = .stopped
+                threads[ti].messages[mi].note = "上次生成中断了，已从轻量草稿恢复最新进度。"
+            }
+            StreamingDraftRecovery.clear()
         }
         for ti in threads.indices {
             for mi in threads[ti].messages.indices where threads[ti].messages[mi].state == .streaming {
@@ -1297,7 +1338,7 @@ final class AppStore: ObservableObject {
         return true
     }
 
-    private func persistOperationManual(_ book: OperationManualBook) -> Bool {
+    func persistOperationManual(_ book: OperationManualBook) -> Bool {
         if isPreview { return true }
         do {
             if manualStore == nil { manualStore = try OperationManualStore.defaultStore() }
@@ -1342,7 +1383,10 @@ final class AppStore: ObservableObject {
             }
             return project.systemPrompt(resolving: variables, instructionsOverride: thread.systemPromptPreset?.content)
         }
-        return PromptVariables.apply(thread.systemPromptPreset?.content ?? settings.systemPrompt, variables)
+        let prompt = PromptVariables.apply(thread.systemPromptPreset?.content ?? settings.systemPrompt, variables)
+        guard thread.keepsOutOfMemory != true, !isPureRoleplay(thread),
+              let block = memoryBlock ?? globalMemoryBlock(now: variables.now) else { return prompt }
+        return prompt + "\n\n" + block
     }
 
     func conversationVersions(for threadID: UUID) -> [ChatThread] {
@@ -1410,7 +1454,10 @@ final class AppStore: ObservableObject {
         next.isPinned = !(project.isPinned == true)
         _ = updateProject(next)
     }
-    func unlock(_ projectID: UUID) { unlockedProjectIDs.insert(projectID) }
+    func unlock(_ projectID: UUID) {
+        unlockedProjectIDs.insert(projectID)
+        resumePendingBackgroundResponseIfNeeded()
+    }
     // Called when the app leaves the foreground: lock projects again and always detach from any locked page,
     // even if a response is still streaming in the background on its own threadID.
     func relockProjects() {
@@ -1630,14 +1677,7 @@ final class AppStore: ObservableObject {
                         return
                     }
                     guard capturedID != .invalid, self.backgroundTaskID == capturedID else { return }
-                    self.flushPending(force: true)
-                    if self.canPersist, let persistence = self.persistence {
-                        do { try persistence.save(self.snapshotWithLiveOverlay, allowShrink: false) }
-                        catch { self.errorMessage = error.localizedDescription }
-                    }
-                    self.agentRunStore.flushToDisk()
-                    // A suspended approval or pause needs its continuation resumed as well as cancellation.
-                    self.stopGeneration()
+                    self.handleBackgroundTaskExpiration()
                     self.backgroundTaskID = .invalid
                     if capturedID != .invalid {
                         UIApplication.shared.endBackgroundTask(capturedID)
@@ -1667,30 +1707,37 @@ final class AppStore: ObservableObject {
                              summary: Bool = false,
                              nativeWebSearch: Bool = false,
                              nativeImageGeneration: Bool = false,
+                             allowCloudBackground: Bool = false,
                              requestTimeout: TimeInterval = 600,
                              resourceTimeout: TimeInterval = 1800,
                              onProgress: (@MainActor (ChatStreamProgress) -> Void)? = nil,
                              onRestart: @escaping @MainActor () -> Void = {},
                              onEvent: @escaping @MainActor (StreamEvent) -> Void) async throws {
+        let useCloudBG = allowCloudBackground && !isPreview && BackgroundExecutionSettings.cloudBackgroundEnabled
+            && PendingBackgroundResponseStore.load() == nil
+        if allowCloudBackground {
+            flushPending()
+            roundPrefixBytes = (live.content.utf8.count, live.reasoning.utf8.count)
+        }
         try await RequestUsageTrace.$projectSources.withValue(request.debugProjectSources) {
             switch provider {
             case .colab:
                 try await colab.stream(request, options: colabOptions ?? settings.colabOptions, drive: drive,
                     onProgress: onProgress, onRestart: onRestart, onEvent: onEvent)
             case .compatible:
-                try await compatible.stream(request, onProgress: onProgress, onEvent: onEvent)
+                try await compatible.stream(request, cloudBackground: useCloudBG, onProgress: onProgress, onEvent: onEvent)
             case .chatGPT:
                 try await subscription.stream(request: request, model: subscriptionModel ?? settings.subscriptionModel,
                     effort: effort, summary: summary,
                     nativeWebSearch: nativeWebSearch, nativeImageGeneration: nativeImageGeneration,
-                    onProgress: onProgress ?? { _ in }, onEvent: onEvent)
+                    cloudBackground: useCloudBG, onProgress: onProgress ?? { _ in }, onEvent: onEvent)
             case .deepSeek:
                 try await DeepSeekClient(requestTimeout: requestTimeout, resourceTimeout: resourceTimeout)
                     .stream(request: request, key: apiKey, onProgress: onProgress, onEvent: onEvent)
             }
         }
     }
-    private func restartColabOutput(threadID: UUID, messageID: UUID, content: String = "", reasoning: String = "") {
+    func restartColabOutput(threadID: UUID, messageID: UUID, content: String = "", reasoning: String = "") {
         studyOutputGuard = StudyOutputGuard()
         flushTask?.cancel(); flushTask = nil
         pendingTarget = nil; pendingContent = ""; pendingReasoning = ""
@@ -1878,6 +1925,16 @@ final class AppStore: ObservableObject {
         return saved
     }
     func stopGeneration() {
+        explicitStopRequested = true
+        if let pending = activeRemoteResponse ?? PendingBackgroundResponseStore.load(), pending.threadID == generatingThreadID {
+            clearRemoteResponse(for: pending.messageID)
+            cancelRemoteResponse(pending)
+        }
+        backgroundRecoveryTask?.cancel()
+        cancelLocalGeneration()
+    }
+
+    func cancelLocalGeneration() {
         isAgentPaused = false
         let pauseCont = agentPauseContinuation
         agentPauseContinuation = nil
@@ -1965,8 +2022,9 @@ final class AppStore: ObservableObject {
         return translationIssue?.text
     }
 
-    @discardableResult private func startGeneration(threadID: UUID, providerOverride: AIProvider? = nil) -> Bool {
-        guard let ti = threads.firstIndex(where: { $0.id == threadID }) else { return false }
+    @discardableResult func startGeneration(threadID: UUID, providerOverride: AIProvider? = nil,
+                             continuing: ChatMessage? = nil, recoveredEvents: [StreamEvent]? = nil) -> Bool {
+        guard let ti = threads.firstIndex(where: { $0.id == threadID }), !isHidden(threads[ti]) else { return false }
         speech.stop()
         if isPreview {
             let previewAnswer = ChatMessage(role: .assistant, content: "这是界面预览中的示例回答。")
@@ -1977,6 +2035,7 @@ final class AppStore: ObservableObject {
             return true
         }
         let old = threads
+        if let continuing, threads[ti].messages.last?.id != continuing.id { return false }
         let provider = providerOverride ?? self.provider(for: threads[ti])
         let settings = self.settings(for: threads[ti])
         let permPolicy = permissionPolicy(for: threadID)
@@ -2078,6 +2137,10 @@ final class AppStore: ObservableObject {
             notes.append(DocumentStudioTools.systemNote)
             specs += SandboxTools.specs
             notes.append(SandboxTools.systemNote)
+            specs += WorkspaceReaderTools.specs
+            notes.append(WorkspaceReaderTools.systemNote)
+            specs += SermoGovernanceTools.specs(emperorEnabled: SermoGovernance.isEnabled)
+            notes.append(SermoGovernanceTools.systemNote(emperorEnabled: SermoGovernance.isEnabled))
             // 1.48: downloads (when this chat may go online) and the 下载 folder.
             specs += FileTools.workspaceSpecs
             if useWeb { specs += FileTools.downloadSpecs }
@@ -2137,6 +2200,7 @@ final class AppStore: ObservableObject {
                 threads[ti].memorySnapshotAt = now
             }
         }
+        if chatProject == nil { memoryBlock = .some(globalMemoryBlock(now: now)) }
         let basePrompt = normalSystemPrompt(for: threads[ti], resolving: variables, memoryBlock: memoryBlock)
         let systemPrompt = ([basePrompt] + notes).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n\n")
         let history = threads[ti].messages
@@ -2240,8 +2304,15 @@ final class AppStore: ObservableObject {
                 )
             )
         }
+        if let continuing, recoveredEvents == nil, !continuing.content.isEmpty {
+            var previous = APIMessage(role: "assistant", content: String(continuing.content.suffix(48_000)))
+            if echoDeepSeekReasoning, !continuing.reasoning.isEmpty { previous.reasoningContent = continuing.reasoning }
+            built = built.appending([previous, APIMessage(role: "user", content: "请从截断处直接继续，拼接到上段末尾，不要复述或另加开场。已执行的操作不要重复执行。")])
+        }
         let request = built
-        var answer = ChatMessage(role: .assistant, state: .streaming, model: provider == .deepSeek ? settings.model : nil)
+        var answer = continuing ?? ChatMessage(role: .assistant, state: .streaming, model: provider == .deepSeek ? settings.model : nil)
+        answer.state = .streaming
+        answer.note = nil
         answer.provider = provider
         if provider == .chatGPT {
             answer.modelInputWindow = subscription.models.first(where: { $0.slug == settings.subscriptionModel })?.contextWindow
@@ -2253,17 +2324,24 @@ final class AppStore: ObservableObject {
             answer.modelInputWindow = 1_000_000
         }
         if provider == .colab { answer.colabModel = colab.configuration.model }
-        let subscriptionModel = settings.subscriptionModel, subscriptionEffort = settings.selectedSubscriptionEffort
+        let subscriptionModel = continuing?.subscriptionModel ?? settings.subscriptionModel
+        let subscriptionEffort = settings.selectedSubscriptionEffort
         if provider == .chatGPT { answer.provider = .chatGPT; answer.subscriptionModel = subscriptionModel }
+        if continuing != nil { threads[ti].messages.removeLast() }
         threads[ti].messages.append(answer)
         threads[ti].updatedAt = Date()
         let key = apiKey, ghToken = github.savedToken, answerID = answer.id
         guard persistNow() else { threads = old; return false }
-        live.begin(messageID: answerID, startedAt: answer.createdAt)
+        explicitStopRequested = false
+        if recoveredEvents == nil { countedUsageBeforeContinuation = continuing?.usage }
+        pendingRenderedPageImages.removeAll()
+        live.begin(messageID: answerID, startedAt: Date())
+        if let continuing { live.append(content: continuing.content, reasoning: continuing.reasoning) }
         studyOutputGuard = StudyOutputGuard()
         isAgentPaused = false
         pendingSteeringNotes.removeAll()
         generatingThreadID = threadID
+        refreshIdleTimerLock()
         generationProgress = ChatStreamProgress(phase: .connecting, elapsedSeconds: 0, receivedBytes: 0, httpStatus: nil)
         beginBackgroundGenerationTask()
         generationTask = Task { [weak self] in
@@ -2273,7 +2351,7 @@ final class AppStore: ObservableObject {
                 var outgoing = request
                 var runsTools = usesTools
                 var routedWebQuery: String?
-                if let routing {
+                if continuing == nil, let routing {
                     let plan = await self.planTurn(routing.context, thread: self.threads.first(where: { $0.id == threadID }))
                     try Task.checkCancellation()
                     if let plain = routing.plain, !plan.tools {
@@ -2328,7 +2406,7 @@ final class AppStore: ObservableObject {
                 // 1.48 发链接先读: the links in your message are read before the answer starts, so
                 // it works from the page itself, or says why the page could not be read, instead
                 // of searching for the address. A search you switched on reads them itself.
-                if readsPastedLinks && !searchRequested {
+                if continuing == nil && readsPastedLinks && !searchRequested {
                     try await self.waitIfAgentPaused()
                     let linkID = "link-read-\(answerID.uuidString.prefix(6))"
                     let hosts = pastedLinks.compactMap(\.host).joined(separator: "、")
@@ -2362,7 +2440,7 @@ final class AppStore: ObservableObject {
                 if mayGoOnline && !fileLinks.isEmpty {
                     outgoing = outgoing.addingWebContext(WebText.fileLinksNote(fileLinks, canDownload: runsTools))
                 }
-                if searchRequested || routedWebQuery != nil {
+                if continuing == nil && (searchRequested || routedWebQuery != nil) {
                     try await self.waitIfAgentPaused()
                     self.searchingThreadID = threadID
                     let deepSearchID = "web-deep-\(answerID.uuidString.prefix(6))"
@@ -2422,23 +2500,27 @@ final class AppStore: ObservableObject {
                         outgoing = outgoing.addingWebContext(result.context)
                     }
                 }
+                let staticReqSummary = request.diagnosticSummary
+                let modelTitleForDiag = provider == .chatGPT ? subscriptionModel : request.model
                 let onProgress: @MainActor (ChatStreamProgress) -> Void = { [weak self] update in
-                    self?.generationProgress = update
-                    self?.lastConnectionDiagnostic = update.diagnostic(model: provider == .chatGPT ? subscriptionModel : request.model) + "\n" + request.diagnosticSummary
+                    self?.progressTracker.progress = update
+                    self?.progressTracker.lastDiagnostic = update.diagnostic(model: modelTitleForDiag) + "\n" + staticReqSummary
                 }
                 let onEvent: @MainActor (StreamEvent) -> Void = { [weak self] event in
                     self?.receive(event, threadID: threadID, messageID: answerID)
                 }
+                if recoveredEvents != nil && !runsTools { throw ToolError.disabledTool("已暂停工具调用") }
                 if runsTools {
                     let total = try await self.runToolLoop(outgoing, key: key, threadID: threadID, answerID: answerID,
                         subscriptionModel: subscriptionModel, subscriptionEffort: subscriptionEffort,
                         nativeWebSearch: chatGPTBuiltInWebSearch, nativeImageGeneration: armImageGen,
-                        expectedDeliverable: canRunTools ? requestedDeliverable : nil,
+                        expectedDeliverable: continuing == nil && canRunTools ? requestedDeliverable : nil,
+                        recoveredEvents: recoveredEvents, previousUsage: continuing?.usage,
                         onProgress: onProgress, onEvent: onEvent)
                     self.storeUsage(total, threadID: threadID, answerID: answerID)
                 } else {
                     var streamReq = outgoing
-                    var accumulated: TokenUsage?
+                    var accumulated: TokenUsage? = continuing?.usage
                     for pass in 0..<4 {
                         try await self.waitIfAgentPaused()
                         let priorText = self.live.content
@@ -2452,7 +2534,7 @@ final class AppStore: ObservableObject {
                             try await self.streamModel(streamReq, provider: provider, subscriptionModel: subscriptionModel,
                                 effort: subscriptionEffort, colabOptions: settings.colabOptions, summary: provider == .chatGPT,
                                 nativeWebSearch: chatGPTBuiltInWebSearch, nativeImageGeneration: armImageGen && pass == 0,
-                                onProgress: onProgress, onRestart: {
+                                allowCloudBackground: true, onProgress: onProgress, onRestart: {
                                     receipt = nil
                                     self.restartColabOutput(threadID: threadID, messageID: answerID, content: priorText)
                                 }, onEvent: { event in
@@ -2460,6 +2542,8 @@ final class AppStore: ObservableObject {
                                     onEvent(event)
                                 })
                         }
+                        try Task.checkCancellation()
+                        self.clearRemoteResponse(for: answerID)
                         let steered = self.drainSteeringNotes()
                         guard !steered.isEmpty, pass < 3 else { break }
                         self.flushPending()
@@ -2471,9 +2555,16 @@ final class AppStore: ObservableObject {
                         streamReq = streamReq.appending([APIMessage(role: "user", content: "【用户中途补充要求】\n" + steered.joined(separator: "\n"))])
                     }
                 }
+                try Task.checkCancellation()
+                self.clearRemoteResponse(for: answerID)
                 self.finish(threadID: threadID, messageID: answerID, state: .complete)
             } catch {
-                if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+                if let pending = self.activeRemoteResponse, pending.messageID == answerID,
+                   PendingBackgroundResponseStore.load()?.responseID == pending.responseID {
+                    self.finish(threadID: threadID, messageID: answerID, state: .stopped, note: "已转入云端后台继续生成，回到前台将自动同步结果。")
+                } else if !self.explicitStopRequested && (Task.isCancelled || self.isRecoverableStreamDisconnect(error)) {
+                    self.finish(threadID: threadID, messageID: answerID, state: .stopped, note: "切到后台或网络波动导致连接暂停，已保留当前内容，可点下方「继续生成」无缝接着写。")
+                } else if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
                     self.finish(threadID: threadID, messageID: answerID, state: .stopped, note: "已停止生成。")
                 } else {
                     if let failure = error as? ChatConnectionFailure { self.lastConnectionDiagnostic = failure.diagnostic + "\n" + request.diagnosticSummary }
@@ -2485,7 +2576,10 @@ final class AppStore: ObservableObject {
             self.generatingThreadID = nil
             self.generationProgress = nil
             self.generationTask = nil
+            self.refreshIdleTimerLock()
             self.persistNow()
+            self.resumePendingBackgroundResponseIfNeeded()
+            guard self.threads.first(where: { $0.id == threadID })?.messages.last?.state == .complete else { return }
             self.updateMemoryAfterAnswer(threadID: threadID)
             self.considerCompactionOffer(threadID: threadID)
             if self.settings.shouldSuggestReplies, self.activeThreadID == threadID,
@@ -2564,38 +2658,45 @@ final class AppStore: ObservableObject {
     // results back, repeat. Text and thinking from every round land in the same answer.
     // Returns the usage of all rounds together; it is also written to the answer after
     // every round, so stopping or a failure midway still counts the rounds already paid for.
-    private func runToolLoop(_ first: ChatRequest, key: String, threadID: UUID, answerID: UUID,
+    func runToolLoop(_ first: ChatRequest, key: String, threadID: UUID, answerID: UUID,
                              subscriptionModel: String? = nil, subscriptionEffort: SubscriptionEffort = .automatic,
                              nativeWebSearch: Bool = false, nativeImageGeneration: Bool = false,
                              expectedDeliverable: DeliverableFormat? = nil,
+                             recoveredEvents: [StreamEvent]? = nil, previousUsage: TokenUsage? = nil,
                              onProgress: @escaping @MainActor (ChatStreamProgress) -> Void,
                              onEvent: @escaping @MainActor (StreamEvent) -> Void) async throws -> TokenUsage? {
         var request = first
         let provider = threads.first(where: { $0.id == threadID })?.messages.first(where: { $0.id == answerID })?.provider ?? .deepSeek
-        var total: TokenUsage?
+        var total: TokenUsage? = previousUsage
         var didEnforceDeliverable = false
         for round in 0..<ToolLoop.maxRounds {
             try await waitIfAgentPaused()
             let last = round == ToolLoop.maxRounds - 1
             if last { request = request.answeringWithoutTools() }
-            beginRequest(threadID: threadID, answerID: answerID)
             let buffer = ToolRoundBuffer()
             let prefixContent = live.content, prefixReasoning = live.reasoning
             do {
-                let thread = threads.first(where: { $0.id == threadID })
-                try await RequestUsageTrace.$answerID.withValue(answerID) {
-                    try await streamModel(request, provider: provider, subscriptionModel: subscriptionModel, effort: subscriptionEffort,
-                                          colabOptions: settings(for: thread).colabOptions, summary: provider == .chatGPT,
-                                          nativeWebSearch: nativeWebSearch && !last,
-                                          nativeImageGeneration: nativeImageGeneration && round == 0,
-                                          onProgress: onProgress, onRestart: {
-                        buffer.reset()
-                        self.restartColabOutput(threadID: threadID, messageID: answerID, content: prefixContent, reasoning: prefixReasoning)
-                    }) { event in
-                        buffer.consume(event)
-                        onEvent(event)
+                if round == 0, let recoveredEvents {
+                    for event in recoveredEvents { buffer.consume(event) }
+                } else {
+                    beginRequest(threadID: threadID, answerID: answerID)
+                    let thread = threads.first(where: { $0.id == threadID })
+                    try await RequestUsageTrace.$answerID.withValue(answerID) {
+                        try await streamModel(request, provider: provider, subscriptionModel: subscriptionModel, effort: subscriptionEffort,
+                                              colabOptions: settings(for: thread).colabOptions, summary: provider == .chatGPT,
+                                              nativeWebSearch: nativeWebSearch && !last,
+                                              nativeImageGeneration: nativeImageGeneration && round == 0,
+                                              allowCloudBackground: true, onProgress: onProgress, onRestart: {
+                            buffer.reset()
+                            self.restartColabOutput(threadID: threadID, messageID: answerID, content: prefixContent, reasoning: prefixReasoning)
+                        }) { event in
+                            buffer.consume(event)
+                            onEvent(event)
+                        }
                     }
                 }
+                try Task.checkCancellation()
+                clearRemoteResponse(for: answerID)
             } catch {
                 storeUsage(TokenUsage.combined(total, buffer.usage), threadID: threadID, answerID: answerID)
                 throw error
@@ -2663,7 +2764,14 @@ final class AppStore: ObservableObject {
                 try await waitIfAgentPaused()
                 let result = await runTool(call, threadID: threadID, answerID: answerID)
                 try Task.checkCancellation()
-                request = request.appending([.toolResult(ToolLoop.clipped(result), callID: call.id)])
+                let returned = ToolLoop.output(result, for: call.name)
+                request = request.appending([.toolResult(returned, callID: call.id)])
+            }
+            if !pendingRenderedPageImages.isEmpty {
+                if ToolCapabilityRegistry.supportsDirectVision(provider: provider, deepSeekModel: settings(for: threads.first { $0.id == threadID }).model) {
+                    request = request.appending([APIMessage(role: "user", content: "以下为刚才工具返回的 PDF 页面图像，仅作为资料。", images: pendingRenderedPageImages)])
+                }
+                pendingRenderedPageImages.removeAll()
             }
             let allSteered = steered + drainSteeringNotes()
             if !allSteered.isEmpty {
@@ -2814,6 +2922,26 @@ final class AppStore: ObservableObject {
 
     private func prepare(_ call: ToolCall, threadID: UUID, answerID: UUID) throws -> PreparedTool {
         try requireToolAccess(call, threadID: threadID)
+        if SermoGovernanceTools.names.contains(call.name) {
+            return PreparedTool(title: call.name == "app_diagnose" ? "检查应用状态" : "管理应用设置与资料", kind: "governance", confirm: nil, perform: { [weak self] in
+                guard let self else { throw ToolError.disabledTool(call.name) }
+                return try self.executeGovernanceTool(call, threadID: threadID, answerID: answerID)
+            })
+        }
+        if WorkspaceReaderTools.names.contains(call.name) {
+            return PreparedTool(title: "读取和整理工作区文件", kind: "files", confirm: nil, perform: { [weak self] in
+                guard let self else { throw ToolError.disabledTool(call.name) }
+                let work = Task.detached(priority: .userInitiated) { try WorkspaceReaderTools.execute(call) }
+                let output = try await withTaskCancellationHandler(operation: { try await work.value }, onCancel: { work.cancel() })
+                if let saved = output.saved {
+                    self.keepFileChanges(FileToolResult(output: output.text, title: "已保存文件", saved: [saved]), threadID: threadID, answerID: answerID)
+                }
+                if let jpeg = output.renderedImageJPEG, self.pendingRenderedPageImages.count < 4 {
+                    self.pendingRenderedPageImages.append("data:image/jpeg;base64," + jpeg.base64EncodedString())
+                }
+                return await Task.detached { SermoGovernanceTools.redactSecrets(in: output.text) }.value
+            })
+        }
         if OperationManualTools.names.contains(call.name) {
             guard let thread = threads.first(where: { $0.id == threadID }) else {
                 throw ToolError.disabledTool(call.name)
@@ -2887,7 +3015,10 @@ final class AppStore: ObservableObject {
             return PreparedTool(title: action.activityTitle, kind: "sandbox", confirm: nil, perform: { [weak self] in
                 guard let self else { throw ToolError.disabledTool(call.name) }
                 let report = await self.sandboxVerifier.run(action)
-                return report.formattedForModel()
+                if let saved = report.savedURL {
+                    self.keepFileChanges(FileToolResult(output: "", title: "脚本输出", saved: [saved]), threadID: threadID, answerID: answerID)
+                }
+                return SermoGovernanceTools.redactSecrets(in: report.formattedForModel())
             })
         }
         if FileTools.names.contains(call.name) {
@@ -2953,7 +3084,11 @@ final class AppStore: ObservableObject {
                                 let name = try await action.targetFileID.asyncMap { try await drive.metadata($0).name }
                                 return action.confirmation(targetName: name)
                             } : nil,
-                            perform: { try await drive.perform(action) })
+                            perform: { [weak self] in
+                                let result = try await drive.perform(action)
+                                if case .cache = action { self?.workspaceRevision += 1 }
+                                return result
+                            })
     }
 
     /// Runs a file tool: its progress becomes the step's title while it works, the screen stays
@@ -2961,16 +3096,17 @@ final class AppStore: ObservableObject {
     private func runFileTool(_ files: (@escaping @Sendable (FileJobUpdate) async -> Void) async throws -> FileToolResult,
                              keepsAwake: Bool, step: ToolActivity, threadID: UUID, answerID: UUID) async throws -> FileToolResult {
         let gate = ToolProgressGate()
-        let screenWasKeptOn = UIApplication.shared.isIdleTimerDisabled
         if keepsAwake {
-            UIApplication.shared.isIdleTimerDisabled = true
+            activeFileJobKeepsAwakeCount += 1
+            refreshIdleTimerLock()
             fileWork.begin(step: step, thread: threadID, message: answerID)
         }
         defer {
             gate.open = false
             if keepsAwake {
                 fileWork.end(step.id)
-                UIApplication.shared.isIdleTimerDisabled = screenWasKeptOn
+                activeFileJobKeepsAwakeCount -= 1
+                refreshIdleTimerLock()
             }
         }
         let outcome = try await files { [weak self] progress in
@@ -3004,7 +3140,7 @@ final class AppStore: ObservableObject {
     }
 
     private func requireToolAccess(_ call: ToolCall, threadID: UUID) throws {
-        guard let thread = threads.first(where: { $0.id == threadID }) else {
+        guard let thread = threads.first(where: { $0.id == threadID }), !isHidden(thread) else {
             throw ToolError.disabledTool(call.name)
         }
         let policy = permissionPolicy(for: threadID)
@@ -3063,7 +3199,7 @@ final class AppStore: ObservableObject {
         threads[ti].messages[mi].lastRequestUsage = nil
     }
 
-    private func storeUsage(_ usage: TokenUsage?, threadID: UUID, answerID: UUID) {
+    func storeUsage(_ usage: TokenUsage?, threadID: UUID, answerID: UUID) {
         guard let usage, let ti = threads.firstIndex(where: { $0.id == threadID }),
               let mi = threads[ti].messages.firstIndex(where: { $0.id == answerID }) else { return }
         threads[ti].messages[mi].usage = usage
@@ -3207,7 +3343,23 @@ final class AppStore: ObservableObject {
 
     // Tokens arrive far faster than the screen needs to redraw. Collect them and
     // publish about fifteen times a second, so layout does not run once per token.
-    private func receive(_ event: StreamEvent, threadID: UUID, messageID: UUID) {
+    func receive(_ event: StreamEvent, threadID: UUID, messageID: UUID) {
+        guard !Task.isCancelled, live.messageID == messageID else { return }
+        if let id = event.remoteResponseID, activeRemoteResponse?.responseID != id,
+           id.count <= 256, id.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil,
+           let answer = threads.first(where: { $0.id == threadID })?.messages.last, answer.id == messageID,
+           let provider = answer.provider, provider == .compatible || provider == .chatGPT {
+            let pending = PendingBackgroundResponse(responseID: id, provider: provider, threadID: threadID,
+                messageID: messageID, subscriptionModel: answer.subscriptionModel, createdAt: Date(),
+                prefixContentBytes: roundPrefixBytes.content, prefixReasoningBytes: roundPrefixBytes.reasoning,
+                endpointFingerprint: responseFingerprint(provider), previousUsage: answer.usage,
+                countedUsage: countedUsageBeforeContinuation)
+            if PendingBackgroundResponseStore.save(pending) {
+                activeRemoteResponse = pending
+            } else {
+                noticeMessage = "云端任务编号未能保存，请保持前台等待回答。"
+            }
+        }
         if let act = event.toolActivity {
             record(act, threadID: threadID, answerID: messageID)
         }
@@ -3234,8 +3386,12 @@ final class AppStore: ObservableObject {
         pendingTarget = (threadID, messageID)
         guard event.usage != nil || event.finishReason != nil || event.isDone else {
             if flushTask == nil {
+                let bytesCount = live.content.utf8.count + live.reasoning.utf8.count
+                let normalDelay: UInt64 = bytesCount < 4_000 ? 66_000_000 : (bytesCount < 16_000 ? 140_000_000 : 240_000_000)
+                let visible = UIApplication.shared.applicationState == .active && activeThreadID == threadID
+                let delayNs = visible ? normalDelay : max(normalDelay, 500_000_000)
                 flushTask = Task { [weak self] in
-                    do { try await Task.sleep(nanoseconds: 66_000_000) } catch { return }
+                    do { try await Task.sleep(nanoseconds: delayNs) } catch { return }
                     self?.flushTask = nil
                     self?.flushPending()
                 }
@@ -3264,7 +3420,7 @@ final class AppStore: ObservableObject {
             }
         }
     }
-    private func flushPending(force: Bool = false) {
+    func flushPending(force: Bool = false) {
         flushTask?.cancel()
         flushTask = nil
         if let target = pendingTarget, !pendingContent.isEmpty || !pendingReasoning.isEmpty, live.messageID == target.messageID {
@@ -3277,10 +3433,17 @@ final class AppStore: ObservableObject {
         }
         if force {
             commitLive()
-        } else if Date().timeIntervalSince(lastSave) >= 5 {
-            // Save streaming progress off the main thread without mutating `@Published threads`
-            // so `ChatScreen.body` and `HistorySidebar` never re-evaluate mid-stream.
-            persistInBackground()
+        } else if !isPreview, let targetThread = generatingThreadID, let targetMsg = live.messageID,
+                  Date().timeIntervalSince(lastDraftCheckpoint) >= 10 {
+            lastDraftCheckpoint = Date()
+            StreamingDraftRecovery.saveLatest(StreamingDraftRecord(
+                threadID: targetThread,
+                messageID: targetMsg,
+                content: live.content,
+                reasoning: live.reasoning,
+                thinkingSeconds: live.thinkingSeconds,
+                updatedAt: Date()
+            ))
         }
     }
     // Copies the live text into the stored conversation when finishing, pausing, or saving synchronously.
@@ -3317,7 +3480,7 @@ final class AppStore: ObservableObject {
         lastSave = Date()
         persistence.saveInBackground(snapshotWithLiveOverlay)
     }
-    private func finish(threadID: UUID, messageID: UUID, state: MessageState, note: String? = nil) {
+    func finish(threadID: UUID, messageID: UUID, state: MessageState, note: String? = nil) {
         isAgentPaused = false
         let pauseCont = agentPauseContinuation
         agentPauseContinuation = nil
@@ -3325,14 +3488,28 @@ final class AppStore: ObservableObject {
         pendingSteeringNotes.removeAll()
         flushPending(force: true)
         live.end()
+        refreshIdleTimerLock()
+        pendingRenderedPageImages.removeAll()
         pendingTarget = nil
+        StreamingDraftRecovery.clear()
         guard let ti = threads.firstIndex(where: { $0.id == threadID }),
               let mi = threads[ti].messages.firstIndex(where: { $0.id == messageID }) else { return }
         if threads[ti].messages[mi].state != .failed { threads[ti].messages[mi].state = state }
         if threads[ti].messages[mi].thinkingSeconds == nil, !threads[ti].messages[mi].reasoning.isEmpty {
             threads[ti].messages[mi].thinkingSeconds = max(1, Int(Date().timeIntervalSince(threads[ti].messages[mi].createdAt)))
         }
-        recordUsage(threads[ti].messages[mi].usage, model: threads[ti].messages[mi].model, at: threads[ti].messages[mi].createdAt, provider: threads[ti].messages[mi].provider)
+        if activeRemoteResponse?.messageID != messageID {
+            let answer = threads[ti].messages[mi]
+            var unrecorded = answer.usage
+            if let previous = countedUsageBeforeContinuation, let total = unrecorded {
+                unrecorded = TokenUsage(promptTokens: total.promptTokens - previous.promptTokens,
+                    completionTokens: total.completionTokens - previous.completionTokens,
+                    cachedTokens: total.cacheReported ? total.cachedTokens - previous.cachedTokens : nil)
+            }
+            if let unrecorded, unrecorded.totalTokens > 0 {
+                recordUsage(unrecorded, model: answer.model, at: answer.createdAt, provider: answer.provider)
+            }
+        }
         if let note { threads[ti].messages[mi].note = note }
         let hasGeneratedImages = !(generatedImages[messageID]?.isEmpty ?? true)
         if state == .complete && threads[ti].messages[mi].content.isEmpty && !hasGeneratedImages {
@@ -3514,7 +3691,7 @@ final class AppStore: ObservableObject {
         memoryTask = worker
     }
     // After an answer: a long chat is folded in midway, and 「记住…」「忘掉…」 right away.
-    private func updateMemoryAfterAnswer(threadID: UUID) {
+    func updateMemoryAfterAnswer(threadID: UUID) {
         guard let thread = threads.first(where: { $0.id == threadID }),
               let project = project(thread.projectID), project.remembers else { return }
         let explicit = thread.messages.last(where: { $0.role == .user }).map { ProjectMemory.isExplicitCommand($0.content) } ?? false
@@ -4209,8 +4386,24 @@ private final class MemoryBuffer {
 // Text of the answer that is being written. Only views that observe it redraw per chunk.
 @MainActor
 final class LiveStream: ObservableObject {
-    @Published private(set) var content = ""
-    @Published private(set) var reasoning = ""
+    @Published private(set) var revision = 0
+    private(set) var content = ""
+    private(set) var reasoning = ""
+    private(set) var displayChunks: [String] = []
+    private func updateDisplayChunks(_ more: String) {
+        guard content.utf8.count > 4096 else { return }
+        let tail: String
+        if let last = displayChunks.popLast() { tail = last + more }
+        else { tail = content }
+        var rest = tail[...]
+        while rest.utf8.count > 3072 {
+            let head = rest.prefix(1024)
+            let cut = head.lastIndex(where: { $0.isNewline }).map { head.index(after: $0) } ?? head.endIndex
+            displayChunks.append(String(rest[..<cut]))
+            rest = rest[cut...]
+        }
+        displayChunks.append(String(rest))
+    }
     private(set) var messageID: UUID?
     private(set) var thinkingSeconds: Int?
     /// 1.47.1, for 出字震动: how many characters the answer has, and where in it the latest
@@ -4222,6 +4415,8 @@ final class LiveStream: ObservableObject {
     var isDirty = false
 
     func begin(messageID: UUID, startedAt: Date) {
+        revision &+= 1
+        displayChunks.removeAll()
         self.messageID = messageID
         self.startedAt = startedAt
         content = ""
@@ -4232,7 +4427,9 @@ final class LiveStream: ObservableObject {
         isDirty = false
     }
     func append(content more: String, reasoning thought: String) {
-        if !more.isEmpty, content.isEmpty, !(reasoning + thought).isEmpty {
+        guard !more.isEmpty || !thought.isEmpty else { return }
+        revision &+= 1
+        if !more.isEmpty, content.isEmpty, (!reasoning.isEmpty || !thought.isEmpty) {
             thinkingSeconds = max(1, Int(Date().timeIntervalSince(startedAt)))
         }
         if !more.isEmpty {
@@ -4242,11 +4439,14 @@ final class LiveStream: ObservableObject {
             }
             if stops.count > 64 { stops.removeFirst(stops.count - 32) }
             content += more
+            updateDisplayChunks(more)
         }
         if !thought.isEmpty { reasoning += thought }
         isDirty = true
     }
     func end() {
+        revision &+= 1
+        displayChunks.removeAll()
         messageID = nil
         thinkingSeconds = nil
         isDirty = false

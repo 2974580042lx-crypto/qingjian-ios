@@ -113,6 +113,7 @@ struct PersonalizationView: View {
     @AppStorage("qingjian.reading.size") private var readingSize = 16.0
     @AppStorage(Haptic.enabledKey) private var hapticsEnabled = true
     @AppStorage(Haptic.writingKey) private var writingHaptics = 2
+    @AppStorage(Motion.lightweightKey) private var lightweightMotion = false
     @State private var confirmReset = false
 
     var body: some View {
@@ -160,8 +161,11 @@ struct PersonalizationView: View {
                     // Feel the new strength the moment you pick it.
                     .onChange(of: writingHaptics) { _, level in StreamHaptics.shared.sample(level: level) }
                 }
+                Toggle("轻量流畅模式（长任务省电防卡顿）", isOn: $lightweightMotion.selectionFeedback())
+                    .tint(Ink.seal)
+                    .onChange(of: lightweightMotion) { _, _ in StyleAppearance.shared.bump() }
             } header: { Text("布局与手感") } footer: {
-                Text("「出字震动」跟着回答出字的节奏轻轻地震，句子结尾稍重；只在你停在对话底部看着时才震。换档时会震一下给你试。动效跟随 iOS「设置 → 辅助功能 → 动态效果 → 减弱动态效果」：打开后只淡入淡出，不再移动或循环。")
+                Text("「出字震动」跟着回答出字的节奏轻轻地震，句子结尾稍重；只在你停在对话底部看着时才震。「轻量流畅模式」关闭持续旋转小花与逐字墨水动画，长对话与深度思考更省电不掉帧。")
             }
             .claudeCardRow()
             Section {

@@ -24,7 +24,7 @@ PY
 xcodebuild -project QingJian.xcodeproj -scheme QingJian -configuration Release \
   -sdk iphonesimulator -destination "platform=iOS Simulator,id=$UDID" \
   -derivedDataPath "$BUILD_DIR/SimulatorDerivedData" CODE_SIGNING_ALLOWED=NO ARCHS=arm64 build-for-testing
-APP_PATH="$BUILD_DIR/SimulatorDerivedData/Build/Products/Release-iphonesimulator/DeepSeekPocket.app"
+APP_PATH="$BUILD_DIR/SimulatorDerivedData/Build/Products/Release-iphonesimulator/Sermo.app"
 xcrun simctl boot "$UDID" || true
 xcrun simctl bootstatus "$UDID" -b
 xcrun simctl spawn "$UDID" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true

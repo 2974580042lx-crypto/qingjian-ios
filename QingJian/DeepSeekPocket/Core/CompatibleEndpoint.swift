@@ -302,8 +302,9 @@ struct CompatibleResponsesRequest: Encodable, Sendable {
     let model: String
     let instructions: String?
     let input: [ResponsesInput]
-    let store = false
+    let store: Bool
     let stream = true
+    let background: Bool?
     let max_output_tokens: Int?
     let include: [String]?
     let reasoning: SubscriptionRequest.Reasoning?
@@ -316,9 +317,12 @@ struct CompatibleResponsesRequest: Encodable, Sendable {
         effort: SubscriptionEffort = .automatic,
         includeSummary: Bool = true,
         maxOutputTokens: Int? = nil,
-        toolsEnabled: Bool = true
+        toolsEnabled: Bool = true,
+        cloudBackground: Bool = false
     ) {
         self.model = model
+        self.store = cloudBackground
+        self.background = cloudBackground ? true : nil
         let joinedInstructions = request.messages
             .filter { $0.role == "system" }
             .map(\.content)
@@ -390,6 +394,7 @@ final class CompatibleEndpointClient: @unchecked Sendable {
     private let reasoningEffort: SubscriptionEffort
     private let maxOutputTokens: Int?
     private let preset: CompatiblePresetID
+    private let cloudBackground: Bool
     private let sessionConfiguration: (@Sendable () -> URLSessionConfiguration)?
 
     init(
@@ -401,6 +406,7 @@ final class CompatibleEndpointClient: @unchecked Sendable {
         reasoningEffort: SubscriptionEffort = .automatic,
         maxOutputTokens: Int? = nil,
         preset: CompatiblePresetID = .custom,
+        cloudBackground: Bool = false,
         sessionConfiguration: (@Sendable () -> URLSessionConfiguration)? = nil
     ) {
         self.baseURL = baseURL
@@ -411,6 +417,7 @@ final class CompatibleEndpointClient: @unchecked Sendable {
         self.reasoningEffort = reasoningEffort
         self.maxOutputTokens = maxOutputTokens
         self.preset = preset
+        self.cloudBackground = cloudBackground
         self.sessionConfiguration = sessionConfiguration
     }
 
@@ -512,15 +519,38 @@ final class CompatibleEndpointClient: @unchecked Sendable {
         }
     }
 
-    func responsesRequest(from chatRequest: ChatRequest, includeSummary: Bool = true) -> CompatibleResponsesRequest {
+    func responsesRequest(from chatRequest: ChatRequest, includeSummary: Bool = true, cloudBackground: Bool? = nil) -> CompatibleResponsesRequest {
         CompatibleResponsesRequest(
             request: chatRequest,
             model: model,
             effort: reasoningEffort,
             includeSummary: includeSummary,
             maxOutputTokens: maxOutputTokens,
-            toolsEnabled: toolsEnabled
+            toolsEnabled: toolsEnabled,
+            cloudBackground: cloudBackground ?? self.cloudBackground
         )
+    }
+
+    func fetchResponse(id: String) async throws -> Data {
+        let cleanID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanID.isEmpty else { throw CompatibleEndpointError.response }
+        let url = baseURL.appendingPathComponent("responses").appendingPathComponent(cleanID)
+        let session = session()
+        defer { session.invalidateAndCancel() }
+        let (data, response) = try await session.data(for: request(url))
+        try CompatibleEndpointError.validate(response)
+        return data
+    }
+
+    func cancelResponse(id: String) async {
+        let cleanID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanID.isEmpty else { return }
+        let url = baseURL.appendingPathComponent("responses").appendingPathComponent(cleanID).appendingPathComponent("cancel")
+        let session = session()
+        defer { session.invalidateAndCancel() }
+        guard var req = try? request(url) else { return }
+        req.httpMethod = "POST"
+        _ = try? await session.data(for: req)
     }
 
     func chatCompletionsBody(from chatRequest: ChatRequest) throws -> [String: Any] {
@@ -591,7 +621,7 @@ final class CompatibleEndpointClient: @unchecked Sendable {
         onEvent: @escaping @MainActor (StreamEvent) -> Void
     ) async throws {
         if effectiveWireProtocol() == .openAIResponses {
-            try await streamResponses(chatRequest, includeSummary: true, onProgress: onProgress, onEvent: onEvent)
+            try await streamResponses(chatRequest, includeSummary: true, cloudBackground: cloudBackground, onProgress: onProgress, onEvent: onEvent)
         } else {
             try await streamChatCompletions(chatRequest, onProgress: onProgress, onEvent: onEvent)
         }
@@ -600,11 +630,12 @@ final class CompatibleEndpointClient: @unchecked Sendable {
     private func streamResponses(
         _ chatRequest: ChatRequest,
         includeSummary: Bool,
+        cloudBackground: Bool,
         onProgress: (@MainActor (ChatStreamProgress) -> Void)?,
         onEvent: @escaping @MainActor (StreamEvent) -> Void
     ) async throws {
         let url = baseURL.appendingPathComponent("responses")
-        let payload = responsesRequest(from: chatRequest, includeSummary: includeSummary)
+        let payload = responsesRequest(from: chatRequest, includeSummary: includeSummary, cloudBackground: cloudBackground)
         let encoded = try JSONEncoder().encode(payload)
         var req = try request(url, bodyData: encoded)
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
@@ -623,11 +654,17 @@ final class CompatibleEndpointClient: @unchecked Sendable {
                 errorText += line
                 if errorText.count > 1024 { break }
             }
-            // Some unverified OpenAI API orgs reject reasoning.summary="auto" with HTTP 400; retry cleanly without summary.
             let lowerError = errorText.lowercased()
+            // If endpoint rejects background/store mode, transparently fall back to foreground stream.
+            if http.statusCode == 400 && cloudBackground
+                && (lowerError.contains("background") || lowerError.contains("store")) {
+                try await streamResponses(chatRequest, includeSummary: includeSummary, cloudBackground: false, onProgress: onProgress, onEvent: onEvent)
+                return
+            }
+            // Some unverified OpenAI API orgs reject reasoning.summary="auto" with HTTP 400; retry cleanly without summary.
             if http.statusCode == 400 && includeSummary && payload.reasoning?.summary != nil
                 && (lowerError.contains("summary") || lowerError.contains("verified") || lowerError.contains("organization")) {
-                try await streamResponses(chatRequest, includeSummary: false, onProgress: onProgress, onEvent: onEvent)
+                try await streamResponses(chatRequest, includeSummary: false, cloudBackground: cloudBackground, onProgress: onProgress, onEvent: onEvent)
                 return
             }
             if !errorText.isEmpty {
@@ -661,10 +698,10 @@ final class CompatibleEndpointClient: @unchecked Sendable {
                     progress.elapsedSeconds = Int(ProcessInfo.processInfo.systemUptime - started)
                     await onProgress?(progress)
                 }
-                await deliver(event)
+                if event.remoteResponseID == nil || cloudBackground { await deliver(event) }
             }
             if let trailing = try decoder.finish() {
-                await deliver(trailing)
+                if trailing.remoteResponseID == nil || cloudBackground { await deliver(trailing) }
             }
         } catch let error as SubscriptionError {
             throw Self.mapResponsesError(error)

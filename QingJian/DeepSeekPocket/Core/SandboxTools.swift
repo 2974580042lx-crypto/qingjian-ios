@@ -1,8 +1,25 @@
 import Foundation
 
+struct SandboxJSOptions: Equatable, Sendable {
+    let code: String
+    let inputJSON: String?
+    var inputFile: String?
+    var outputFile: String?
+    var timeoutSeconds: Int = 5
+}
+
 enum SandboxAction: Equatable, Sendable {
     case runJS(code: String, inputJSON: String?)
+    case runJSWithOptions(SandboxJSOptions)
     case verifyHTML(html: String)
+
+    var resolvedJSOptions: SandboxJSOptions? {
+        switch self {
+        case .runJS(let code, let input): return SandboxJSOptions(code: code, inputJSON: input)
+        case .runJSWithOptions(let options): return options
+        case .verifyHTML: return nil
+        }
+    }
 
     static let maxCodeCharacters = 120_000
 
@@ -18,7 +35,12 @@ enum SandboxAction: Equatable, Sendable {
                 throw ToolError.invalidArguments("JavaScript 代码超过长度上限。")
             }
             let input = (obj["input_json"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            self = .runJS(code: code, inputJSON: input?.isEmpty == false ? input : nil)
+            let json = input?.isEmpty == false ? input : nil
+            if obj["input_file"] != nil || obj["output_file"] != nil || obj["timeout_seconds"] != nil {
+                self = .runJSWithOptions(SandboxJSOptions(code: code, inputJSON: json,
+                    inputFile: obj["input_file"] as? String, outputFile: obj["output_file"] as? String,
+                    timeoutSeconds: max(1, min(25, obj["timeout_seconds"] as? Int ?? 5))))
+            } else { self = .runJS(code: code, inputJSON: json) }
 
         case "sandbox_verify_html":
             let html = (obj["html"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -37,7 +59,7 @@ enum SandboxAction: Equatable, Sendable {
 
     var activityTitle: String {
         switch self {
-        case .runJS: return "在隔离沙盒中执行计算脚本"
+        case .runJS, .runJSWithOptions: return "在隔离沙盒中执行计算脚本"
         case .verifyHTML: return "在隔离沙盒中渲染自检 HTML 页面"
         }
     }
@@ -50,11 +72,12 @@ struct SandboxExecutionReport: Codable, Equatable, Sendable {
     var logs: [String] = []
     var errors: [String] = []
     var metricsSummary: String?
+    var savedURL: URL?
 
     func formattedForModel() -> String {
         var parts: [String] = []
         if timedOut {
-            parts.append("【执行超时已熔断】脚本运行超过 5 秒上限，隔离沙盒进程已安全销毁。请优化循环或缩小数据规模。")
+            parts.append("【执行超时已熔断】脚本运行超过设定时限，隔离沙盒进程已安全销毁。请优化循环或缩小数据规模。")
         } else {
             parts.append(ok ? "【沙盒执行通过】" : "【沙盒检测到错误】")
         }
@@ -80,10 +103,13 @@ enum SandboxTools {
     static let specs: [ToolSpec] = [
         ToolSpec(
             name: "sandbox_run_js",
-            description: "在完全断网、带 5 秒强熔断保护的本地 JavaScript 沙盒中执行精确数值计算、统计汇总、日期换算、JSON/CSV 数据处理或公式验算。脚本内可用 `input`（解析自 input_json）、`console.log(...)` 并通过 `return ...` 返回结果。",
+            description: "在完全断网、默认 5 秒超时的本地 JavaScript 沙盒中执行精确数值计算、统计汇总、日期换算、JSON/CSV 数据处理或公式验算。脚本内可用 `input`（解析自 input_json）、`console.log(...)` 并通过 `return ...` 返回结果。",
             parameters: ToolSpec.object([
                 ("code", "string", "JavaScript 函数体代码（可直接 return 计算结果）"),
-                ("input_json", "string", "可选：JSON 字符串，传入后作为变量 input 供脚本读取")
+                ("input_json", "string", "可选：JSON 字符串，传入后作为变量 input 供脚本读取"),
+                ("input_file", "string", "工作区内文本文件，作为 fileText 传入"),
+                ("output_file", "string", "可选，返回值保存到工作区新文件，字符串按原文保存"),
+                ("timeout_seconds", "integer", "超时秒数 1 到 25，默认 5")
             ], required: ["code"])
         ),
         ToolSpec(

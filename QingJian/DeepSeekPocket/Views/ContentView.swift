@@ -588,10 +588,8 @@ struct ChatScreen: View {
     @State private var lastPushedDraft = ""
     @State private var draftPushTask: Task<Void, Never>?
     private static func computeHeightBucket(for text: String) -> Int {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let nonEmpty = trimmed.isEmpty ? 0 : 1
-        let slash = (trimmed.hasPrefix("/") || trimmed.hasPrefix("／")) ? 1 : 0
-        return nonEmpty * 2 + slash
+        guard let first = text.first(where: { !$0.isWhitespace }) else { return 0 }
+        return first == "/" || first == "／" ? 3 : 2
     }
     private var localDraft: String {
         get { draftModel.text }
@@ -762,30 +760,9 @@ struct ChatScreen: View {
                     .scrollEdgeEffectStyle(.soft, for: .bottom)
                     .background(TranscriptLeftSwipePan(enabled: !sidebarOpen, model: timeReveal))
                     .overlay(alignment: .top) {
-                        ZStack {
-                            Rectangle()
-                                .fill(.ultraThinMaterial)
-                            LinearGradient(
-                                stops: [
-                                    .init(color: Ink.paper.opacity(0.72), location: 0),
-                                    .init(color: Ink.paper.opacity(0.32), location: 0.55),
-                                    .init(color: Ink.paper.opacity(0), location: 1)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        }
-                        .mask(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: .black, location: 0),
-                                    .init(color: .black.opacity(0.82), location: 0.48),
-                                    .init(color: .clear, location: 1)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
+                        // iOS already supplies the scroll-edge blur. One gradient suffices.
+                        LinearGradient(colors: [Ink.paper.opacity(0.92), Ink.paper.opacity(0.55), .clear],
+                                       startPoint: .top, endPoint: .bottom)
                         .frame(height: topInset + 22).allowsHitTesting(false).accessibilityHidden(true)
                     }
                     .contentMargins(.top, topChrome, for: .scrollContent)
@@ -1342,6 +1319,9 @@ struct ChatScreen: View {
 
     @ViewBuilder private func messageRow(_ message: ChatMessage, threadID: UUID?, isLast: Bool) -> some View {
         let timestamp: Date? = message.directive == nil ? message.createdAt : nil
+        // Resolve tool history, file cards and callbacks only when the store changes.
+        // Live text updates never need to scan or sort the workspace ledgers.
+        let base = messageBody(message, threadID: threadID, isLast: isLast)
         SwipeTimestampRow(timeReveal: timeReveal, timestamp: timestamp) {
             if message.state == .streaming {
                 // The answer being written redraws on its own, without the rest of the page.
@@ -1349,15 +1329,15 @@ struct ChatScreen: View {
                     StreamHaptics.shared.feed(from: live)
                     if !scrollBox.follows && !scrollUIState.unread { scrollUIState.unread = true }
                 }) { shown in
-                    messageBody(shown, threadID: threadID, isLast: isLast)
+                    base.overlaying(shown, chunks: store.live.displayChunks).equatable()
                 }
             } else {
-                messageBody(message, threadID: threadID, isLast: isLast)
+                base.equatable()
             }
         }
     }
 
-    private func messageBody(_ message: ChatMessage, threadID: UUID?, isLast: Bool) -> some View {
+    private func messageBody(_ message: ChatMessage, threadID: UUID?, isLast: Bool) -> MessageView {
         let quoteHandler: (() -> Void)? = message.directive == nil && message.state != .streaming ? {
             let author = message.role == .user ? "你" : "Sermo"
             let excerpt = MessageQuoteCodec.cleanExcerpt(
@@ -1401,8 +1381,11 @@ struct ChatScreen: View {
                         focusComposer(false)
                         selectedSavedFile = file
                     },
-                    awaitingApproval: isLast && store.pendingApproval != nil && store.pendingApproval?.threadID == threadID)
-            .equatable()
+                    awaitingApproval: isLast && store.pendingApproval != nil && store.pendingApproval?.threadID == threadID,
+                    continueAnswer: {
+                        if let threadID { store.continueInterruptedAnswer(threadID: threadID, messageID: message.id) }
+                    }, tracker: store.progressTracker, paused: isLast && store.isAgentPaused,
+                    streamChunks: [])
     }
 
     private func transcriptAppeared() {
@@ -1440,7 +1423,9 @@ struct ChatScreen: View {
             let writingHere = store.generatingThreadID != nil && store.generatingThreadID == store.activeThreadID
             guard writingHere || scrollBox.followsGrowth else { return }
         }
-        scrollBox.glideToBottom()
+        if store.generatingThreadID == store.activeThreadID && !windowChanged {
+            scrollBox.scrollToBottom()
+        } else { scrollBox.glideToBottom() }
     }
 
     private func transcriptPhase(_ phase: ScrollPhase) {
@@ -1680,13 +1665,14 @@ struct ChatScreen: View {
         guard remaining > 0 else { attachmentReport = "一次最多添加 4 张图片。"; return }
         focusComposer(false)
         choosingPhotos = true
-        systemPickers.photos(limit: remaining, onError: { issue in
+        let shown = systemPickers.photos(limit: remaining, onError: { issue in
             choosingPhotos = false
             attachmentReport = issue
         }) { results in
             choosingPhotos = false
             acceptPhotos(results, into: origin)
         }
+        if !shown { choosingPhotos = false }
     }
 
     private func acceptPhotos(_ results: [PHPickerResult], into origin: UUID) {
@@ -1752,7 +1738,7 @@ struct ChatScreen: View {
             onCancel: { choosingFiles = false },
             onError: { issue in choosingFiles = false; attachmentReport = issue }) { urls in
                 choosingFiles = false
-                importDocuments(urls, into: origin)
+                importDocuments(urls, into: origin, removeAfterImport: true)
             }
         if !shown { choosingFiles = false }
     }
@@ -1770,7 +1756,7 @@ struct ChatScreen: View {
                 fileImportTask = nil
                 fileImportProgress = ""
                 if removeAfterImport {
-                    for url in urls { try? FileManager.default.removeItem(at: url) }
+                    for url in urls { IncomingFile.cleanupTempCopy(url) }
                 }
                 if !queuedFileImports.isEmpty {
                     let next = queuedFileImports.removeFirst()
@@ -1784,6 +1770,16 @@ struct ChatScreen: View {
                 guard let current = store.threads.first(where: { $0.id == origin }), !store.isHidden(current) else {
                     details.append("原对话已删除或上锁，剩余文件没有加入其他对话。")
                     break
+                }
+                if ["png", "jpg", "jpeg", "heic", "heif", "webp", "gif", "bmp", "tif", "tiff"].contains(url.pathExtension.lowercased()),
+                   (imagesByThread[origin]?.count ?? 0) < 4,
+                   let data = try? await Task.detached(priority: .userInitiated, operation: { try ImageStore.prepared(file: url) }).value,
+                   let preview = UIImage(data: data) {
+                    guard !Task.isCancelled, let target = store.threads.first(where: { $0.id == origin }),
+                          !store.isHidden(target), (imagesByThread[origin]?.count ?? 0) < 4 else { break }
+                    imagesByThread[origin, default: []].append(PendingImage(data: data, preview: preview))
+                    successes += 1
+                    continue
                 }
                 let existing = documentsByThread[origin] ?? []
                 guard existing.count < 5 else {
@@ -2586,9 +2582,9 @@ struct ChatScreen: View {
         .animation(reduceMotion ? Motion.fade : Motion.snappy, value: attachmentReport)
         .animation(reduceMotion ? Motion.fade : Motion.snappy, value: store.noticeMessage)
         .animation(reduceMotion ? Motion.fade : Motion.snappy, value: store.pendingApproval?.id)
-        .animation(Motion.fade, value: ghostText)
+        .animation(Motion.quickFade.motionSafe, value: ghostText == nil)
         .accessibilityElement(children: .contain).accessibilityIdentifier("chat-composer-panel")
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+        .onGeometryChange(for: CGFloat.self) { ceil($0.size.height) } action: { newHeight in
             if abs(composerPanelHeight - newHeight) > 0.5 {
                 composerPanelHeight = newHeight
             }
@@ -2861,7 +2857,7 @@ private struct ChatMessageMatchRow: View {
 // only the message that changed redraws while an answer streams.
 @MainActor
 struct MessageView: View, Equatable {
-    let message: ChatMessage
+    var message: ChatMessage
     let threadID: UUID?
     let isLast: Bool
     let isGenerating: Bool
@@ -2886,6 +2882,22 @@ struct MessageView: View, Equatable {
     var savedFiles: [SavedFile] = []
     var openSavedFile: (SavedFile) -> Void = { _ in }
     var awaitingApproval = false
+    var continueAnswer: (() -> Void)? = nil
+    let tracker: StreamProgressTracker
+    let paused: Bool
+    var streamChunks: [String]
+
+    func overlaying(_ current: ChatMessage, chunks: [String]) -> Self {
+        var value = self
+        value.message = current
+        value.streamChunks = chunks
+        return value
+    }
+
+    private var canContinue: Bool {
+        isLast && !isGenerating && message.role == .assistant && continueAnswer != nil &&
+            (message.state == .stopped || (message.state == .failed && !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+    }
     @State private var selecting = false
     @State private var showSourcesSheet = false
     @Environment(\.chatZoomSpace) private var zoomSpace
@@ -2894,18 +2906,20 @@ struct MessageView: View, Equatable {
     @State private var showDocumentArtifact = false
 
     nonisolated static func == (lhs: MessageView, rhs: MessageView) -> Bool {
-        lhs.message == rhs.message && lhs.threadID == rhs.threadID && lhs.isLast == rhs.isLast
+        lhs.message.content.utf8.count == rhs.message.content.utf8.count
+            && lhs.message.reasoning.utf8.count == rhs.message.reasoning.utf8.count
+            && lhs.message == rhs.message && lhs.threadID == rhs.threadID && lhs.isLast == rhs.isLast
             && lhs.isGenerating == rhs.isGenerating && lhs.canRegenerate == rhs.canRegenerate
             && lhs.showsSuggestions == rhs.showsSuggestions && lhs.celebrates == rhs.celebrates
             && lhs.generatedImages == rhs.generatedImages
             && lhs.agentRecord == rhs.agentRecord
             && lhs.deliverables == rhs.deliverables
             && lhs.savedFiles == rhs.savedFiles
-            && lhs.awaitingApproval == rhs.awaitingApproval
+            && lhs.awaitingApproval == rhs.awaitingApproval && lhs.paused == rhs.paused
     }
 
     private var documentArtifactTitle: String {
-        for rawLine in message.content.components(separatedBy: .newlines) {
+        for rawLine in String(message.content.prefix(1200)).components(separatedBy: .newlines) {
             let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
             let cleaned = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "#*`> "))
@@ -2915,7 +2929,7 @@ struct MessageView: View, Equatable {
     }
 
     private var supportsDocumentArtifact: Bool {
-        message.role == .assistant && message.state == .complete && message.content.count >= 450
+        message.role == .assistant && message.state == .complete && message.content.prefix(450).count == 450
     }
 
     private var cleanCopyText: String {
@@ -2958,7 +2972,7 @@ struct MessageView: View, Equatable {
                     Haptic.success()
                 }
                 Button("选择文字", systemImage: "text.viewfinder") { selecting = true }
-                if message.role == .assistant && message.state == .complete && message.content.count >= 160 {
+                if message.role == .assistant && message.state == .complete && message.content.prefix(160).count == 160 {
                     Button("独立文稿预览", systemImage: "doc.richtext") { showDocumentArtifact = true }
                 }
                 Button("编辑文字", systemImage: "pencil") { edit() }.disabled(isGenerating)
@@ -2974,6 +2988,9 @@ struct MessageView: View, Equatable {
                 Button(message.isBookmarked == true ? "取消收藏" : "收藏消息", systemImage: message.isBookmarked == true ? "bookmark.slash" : "bookmark") {
                     toggleBookmark()
                 }.disabled(message.state == .streaming)
+            }
+            if canContinue {
+                Button("继续生成", systemImage: "play.fill") { continueAnswer?() }
             }
             if isLast && message.role == .assistant {
                 Button("重新生成", systemImage: "arrow.clockwise") { regenerate() }
@@ -3012,7 +3029,8 @@ struct MessageView: View, Equatable {
             } else {
                 answerParts
                 if message.state == .streaming {
-                    StreamActivityView(message: message, foregroundWork: agentRecord?.isActive != true && !awaitingApproval, threadID: threadID)
+                    StreamActivityView(tracker: tracker, message: message,
+                                       foregroundWork: agentRecord?.isActive != true && !awaitingApproval && !paused)
                 } else {
                     let isEmptyFailure = message.state == .failed && message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     if isEmptyFailure {
@@ -3067,6 +3085,16 @@ struct MessageView: View, Equatable {
     // has only just finished, each line rises in a beat after the one before.
     private var answerFooter: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if canContinue {
+                Button { continueAnswer?() } label: {
+                    Label("继续生成", systemImage: "play.fill")
+                        .font(.system(size: 13, weight: .medium))
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(Ink.seal.opacity(0.10), in: Capsule())
+                }
+                .foregroundStyle(Ink.seal).buttonStyle(.pressFeedback)
+                .accessibilityIdentifier("continue-interrupted-answer")
+            }
             HStack(spacing: 14) {
                 CopyGlyphButton(label: "复制回答") { message.content }
                     .frame(width: 24, height: 28)
@@ -3197,9 +3225,18 @@ struct MessageView: View, Equatable {
                 .transition(.rise)
         }
         if !message.content.isEmpty {
-            // The text inks in while it is written, and finishes inking after it is done.
-            MarkdownAnswer(content: message.content, expandsWidth: true,
-                           inkKey: message.id.uuidString, writing: message.state == .streaming).equatable()
+            if message.state == .streaming && !streamChunks.isEmpty {
+                // Stable slices keep long replies readable without reparsing their entire history.
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(streamChunks.indices, id: \.self) { index in
+                        StreamingTextSlice(text: streamChunks[index]).equatable()
+                    }
+                }
+                .transaction { $0.animation = nil }
+            } else {
+                MarkdownAnswer(content: message.content, expandsWidth: true,
+                               inkKey: message.id.uuidString, writing: message.state == .streaming).equatable()
+            }
         }
     }
 
@@ -3293,6 +3330,15 @@ struct AttachmentRow: View {
 // 1.47: `inkKey` names the answer for the ink-in of text being written (see StreamInk);
 // `writing` is true while it is. The block the writing is in grows its ink; a block that
 // has just been left finishes inking; everything older is drawn plainly.
+private struct StreamingTextSlice: View, Equatable {
+    let text: String
+    var body: some View {
+        Text(verbatim: text).readingStyle().lineSpacing(Personal.lineSpacing)
+            .chineseReading().foregroundStyle(Ink.ink)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 struct MarkdownAnswer: View, Equatable {
     let content: String
     var expandsWidth: Bool = true
@@ -3307,12 +3353,13 @@ struct MarkdownAnswer: View, Equatable {
         let parsed = blocks
         // Paragraphs a clear step apart (about one line), so each reads as its own block.
         let column = VStack(alignment: .leading, spacing: Personal.paragraphGap) {
-            ForEach(Array(parsed.enumerated()), id: \.offset) { index, block in
+            ForEach(parsed.indices, id: \.self) { index in
+                let block = parsed[index]
                 let tail = writing && index == parsed.count - 1
                 let key = inkKey.map { "\($0)|\(index)" }
                 blockView(block, key: key, tail: tail)
                     // A block that is not text (code, a table, a rule) fades in as it appears.
-                    .transition(.opacity)
+                    .transition(writing ? .identity : .opacity)
             }
         }
         if expandsWidth {
@@ -3355,7 +3402,12 @@ struct MarkdownAnswer: View, Equatable {
         case .divider:
             InkRule().padding(.vertical, Space.xs)
         case .code(let segment):
-            MarkdownCodeBlockView(segment: segment).equatable()
+            if tail {
+                Text(verbatim: String(segment.suffix(900))).font(TypeScale.mono(13, relativeTo: .caption))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                MarkdownCodeBlockView(segment: segment).equatable()
+            }
         case .math(let formula):
             MarkdownMathBlockView(formula: formula).equatable()
         }
@@ -3450,8 +3502,8 @@ private struct MarkdownCodeBlockView: View, Equatable {
     var body: some View {
         let parsed = CodeSyntaxTokenizer.parseHeaderAndBody(segment)
         let previewable = HTMLPreviewHelper.isPreviewable(language: parsed.language, body: parsed.body)
-        let lineCount = max(1, parsed.body.components(separatedBy: .newlines).count)
-        let collapsesToArtifact = previewable || lineCount >= 18
+        let lineCount = 1 + parsed.body.utf8.reduce(0) { $0 + ($1 == 10 ? 1 : 0) }
+        let collapsesToArtifact = previewable || lineCount >= 18 || parsed.body.utf8.count > 6000
         let artifactTitle = HTMLPreviewHelper.extractTitle(code: parsed.body, language: parsed.language)
         let artifact: ArtifactKind = previewable
             ? .web(code: parsed.body, language: parsed.language, title: artifactTitle)
@@ -3619,7 +3671,13 @@ private struct EditorialHeadingRow: View {
             boldColor: Ink.ink,
             forceBold: true
         )
-        InkText(text: Text(styled), length: styled.characters.count, key: inkKey, grows: grows)
+        Group {
+            if let inkKey, grows || InkRegistry.shared.timeline(inkKey) != nil {
+                InkText(text: Text(styled), length: styled.characters.count, key: inkKey, grows: grows)
+            } else {
+                Text(styled)
+            }
+        }
             .chineseReading()
             .foregroundStyle(Ink.ink)
             .padding(.top, 6)
@@ -3669,7 +3727,7 @@ struct MarkdownParagraph: View, Equatable {
         lhs.text == rhs.text && lhs.marks == rhs.marks && lhs.inkKey == rhs.inkKey && lhs.grows == rhs.grows
     }
     private var parsed: AttributedString {
-        HighlightMarks.parseInline(text)
+        HighlightMarks.parseInline(text, cache: !grows)
     }
     var body: some View {
         if text.hasPrefix("#") {
