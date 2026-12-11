@@ -30,7 +30,7 @@ struct StreamActivityView: View {
                         .modifier(FlowerLanding(id: message.id))
                         .padding(.top, 2)
                     TimelineView(.animation(minimumInterval: interval, paused: !timerActive)) { timeline in
-                        let seconds = max(0, Int(timeline.date.timeIntervalSince(message.createdAt)))
+                        let seconds = max(0, Int(timeline.date.timeIntervalSince(tracker.startedAt)))
                         VStack(alignment: .leading, spacing: 7) {
                             Text("\(currentPhase.title) · \(seconds) 秒")
                                 .font(TypeScale.caption)

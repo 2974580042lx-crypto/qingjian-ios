@@ -148,7 +148,7 @@ final class Module6ReleaseAcceptanceTests: XCTestCase {
                 "sermo.interface.style": "paper",
                 "sermo.appearance.mode": "system",
                 "sermo.speech.auto": "false",
-                "deepseek.api.key": "sk-should-never-leak"
+                "deepseek.api.key": "fixture-credential"
             ],
             operationManual: OperationManualBook.defaultBook(),
             localProfile: BackupUserProfile(name: "小龙", handle: "xiaolong", avatar: nil),

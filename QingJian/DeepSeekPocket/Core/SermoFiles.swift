@@ -15,6 +15,21 @@ enum SermoFiles {
         return folder
     }
 
+    // All project workspaces are private from creation so enabling a lock later
+    // never leaves an earlier copy in the shared Downloads folder.
+    static func workspace(projectID: UUID?, lockedProjectIDs: Set<UUID>, activeProjectID: UUID?,
+                          inaccessible: Bool, support: URL? = nil) throws -> URL {
+        guard let projectID else { return try root() }
+        guard !inaccessible, !lockedProjectIDs.contains(projectID) || projectID == activeProjectID else {
+            throw ImportFailure("请先打开并解锁文件所属的项目。")
+        }
+        let base = try support ?? FileManager.default.url(for: .applicationSupportDirectory,
+            in: .userDomainMask, appropriateFor: nil, create: true)
+        let folder = base.appendingPathComponent("QingJian/PrivateAttachments/\(projectID.uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
     /// Scratch space for one job (pages being fetched, a download in flight); the job removes it.
     static func scratch(fileManager: FileManager = .default) throws -> URL {
         let folder = fileManager.temporaryDirectory
@@ -130,6 +145,7 @@ struct SavedFile: Codable, Equatable, Identifiable, Sendable {
     var byteCount: Int64
     let createdAt: Date
 
+    var workspaceProjectID: UUID? = nil
     var name: String { (relativePath as NSString).lastPathComponent }
     var fileExtension: String { (relativePath as NSString).pathExtension.lowercased() }
 }
@@ -170,10 +186,10 @@ final class SavedFileLedger: @unchecked Sendable {
     }
 
     /// A file or folder was renamed or moved: its cards follow it.
-    func moved(from old: String, to new: String) {
+    func moved(from old: String, to new: String, projectID: UUID? = nil) {
         lock.lock()
         var changed = false
-        for index in items.indices {
+        for index in items.indices where items[index].workspaceProjectID == projectID {
             let path = items[index].relativePath
             if path == old {
                 items[index].relativePath = new
@@ -189,10 +205,10 @@ final class SavedFileLedger: @unchecked Sendable {
     }
 
     /// A file or folder was deleted: its cards go.
-    func removed(_ path: String) {
+    func removed(_ path: String, projectID: UUID? = nil) {
         lock.lock()
         let before = items.count
-        items.removeAll { $0.relativePath == path || $0.relativePath.hasPrefix(path + "/") }
+        items.removeAll { $0.workspaceProjectID == projectID && ($0.relativePath == path || $0.relativePath.hasPrefix(path + "/")) }
         let changed = items.count != before
         let snapshot = items
         lock.unlock()

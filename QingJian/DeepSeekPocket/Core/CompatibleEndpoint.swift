@@ -657,7 +657,7 @@ final class CompatibleEndpointClient: @unchecked Sendable {
             let lowerError = errorText.lowercased()
             // If endpoint rejects background/store mode, transparently fall back to foreground stream.
             if http.statusCode == 400 && cloudBackground
-                && (lowerError.contains("background") || lowerError.contains("store")) {
+                && BackgroundExecutionSettings.refusesStorage(lowerError) {
                 try await streamResponses(chatRequest, includeSummary: includeSummary, cloudBackground: false, onProgress: onProgress, onEvent: onEvent)
                 return
             }
@@ -668,7 +668,7 @@ final class CompatibleEndpointClient: @unchecked Sendable {
                 return
             }
             if !errorText.isEmpty {
-                throw CompatibleEndpointError.configuration("OpenAI / 兼容接口返回 HTTP \(http.statusCode)：\(Self.extractErrorMessage(errorText))")
+                throw CompatibleEndpointError.configuration("OpenAI / 兼容接口返回 HTTP \(http.statusCode)：\(SermoGovernanceTools.redactSecrets(in: Self.extractErrorMessage(errorText)))")
             }
             try CompatibleEndpointError.validate(response)
         }
@@ -740,7 +740,7 @@ final class CompatibleEndpointClient: @unchecked Sendable {
                 if errorText.count > 1024 { break }
             }
             if !errorText.isEmpty {
-                throw CompatibleEndpointError.configuration("兼容接口返回 HTTP \(http.statusCode)：\(Self.extractErrorMessage(errorText))")
+                throw CompatibleEndpointError.configuration("兼容接口返回 HTTP \(http.statusCode)：\(SermoGovernanceTools.redactSecrets(in: Self.extractErrorMessage(errorText)))")
             }
             try CompatibleEndpointError.validate(response)
         }

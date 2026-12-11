@@ -48,6 +48,10 @@ struct ProjectDeliverable: Codable, Equatable, Identifiable, Sendable {
     var relativePath: String
     var sourcePreview: String
 
+    func belongs(to project: UUID?, thread: UUID?) -> Bool {
+        projectID == project && (project != nil || threadID == thread)
+    }
+
     /// Claude V3 restrained subtitle: e.g. "文件 · DOCX · v2" or "文件 · XLSX"
     var claudeSubtitle: String {
         var parts = ["文件 · \(format.displayLabel)"]
@@ -148,9 +152,9 @@ final class ProjectDeliverableStore: @unchecked Sendable {
         if let projectID {
             filtered = items.filter { $0.projectID == projectID }
         } else if let threadID {
-            filtered = items.filter { $0.threadID == threadID }
+            filtered = items.filter { $0.belongs(to: nil, thread: threadID) }
         } else {
-            filtered = items
+            filtered = []
         }
         lock.unlock()
 
@@ -187,7 +191,11 @@ final class ProjectDeliverableStore: @unchecked Sendable {
 
         lock.lock()
         let matchedBase: ProjectDeliverable?
-        if let baseID = baseDeliverableID, let found = items.first(where: { $0.id == baseID }) {
+        if let baseID = baseDeliverableID {
+            guard let found = items.first(where: { $0.id == baseID }), found.belongs(to: projectID, thread: threadID) else {
+                lock.unlock()
+                throw ToolError.invalidArguments("基础成果不存在或不属于当前项目或会话。")
+            }
             matchedBase = found
         } else {
             matchedBase = items
@@ -196,7 +204,7 @@ final class ProjectDeliverableStore: @unchecked Sendable {
         }
 
         let groupID = matchedBase?.groupID ?? UUID()
-        let existingVersions = items.filter { $0.groupID == groupID }.map(\.version)
+        let existingVersions = items.filter { $0.groupID == groupID && $0.belongs(to: projectID, thread: threadID) }.map(\.version)
         let nextVersion = (existingVersions.max() ?? 0) + 1
         let versionTag = nextVersion > 1 ? "-v\(nextVersion)" : ""
         let fileName = "\(cleanTitle)\(versionTag).\(format.fileExtension)"
@@ -217,7 +225,7 @@ final class ProjectDeliverableStore: @unchecked Sendable {
             footnoteCount: footnoteCount,
             createdAt: Date(),
             relativePath: relativePath,
-            sourcePreview: String(sourcePreview.prefix(24_000))
+            sourcePreview: sourcePreview
         )
         lock.unlock()
 
@@ -291,6 +299,10 @@ final class ProjectDeliverableStore: @unchecked Sendable {
         decoder.dateDecodingStrategy = .iso8601
         let decoded = try decoder.decode(ManifestFile.self, from: manifestData)
 
+        guard Set(decoded.items.map(\.id)).count == decoded.items.count,
+              decoded.items.allSatisfy({ $0.relativePath == "files/\($0.id.uuidString).\($0.format.fileExtension)" }) else {
+            throw ImportFailure("成果清单中的路径或编号无效。")
+        }
         try FileManager.default.createDirectory(at: filesDirectory, withIntermediateDirectories: true)
         for item in decoded.items {
             guard item.relativePath.hasPrefix("files/"),
@@ -414,9 +426,10 @@ enum DocumentStudioTools {
         ),
         ToolSpec(
             name: "document_read_deliverable",
-            description: "读取已生成文件成果的正文源稿摘要，以便在其基础上修改并生成新版本（v2 / v3）。",
+            description: "读取已生成文件成果的正文源稿，按字符分页，以便在其基础上修改并生成新版本（v2 / v3）。",
             parameters: ToolSpec.object([
-                ("deliverable_id", "string", "document_list_deliverables 返回的 deliverable_id")
+                ("deliverable_id", "string", "document_list_deliverables 返回的 deliverable_id"),
+                ("offset", "integer", "跳过字符数"), ("limit", "integer", "本段字符数")
             ], required: ["deliverable_id"])
         )
     ]
@@ -486,6 +499,9 @@ enum DocumentStudioTools {
         let obj = try call.argumentObject()
         let baseID = (obj["base_deliverable_id"] as? String).flatMap { UUID(uuidString: $0.trimmingCharacters(in: .whitespacesAndNewlines)) }
 
+        if obj["base_deliverable_id"] != nil && baseID == nil {
+            throw ToolError.invalidArguments("无效的基础成果编号。")
+        }
         switch call.name {
         case "document_create_docx":
             let title = extractString(obj, keys: ["title", "file_name", "filename", "name"])
@@ -615,7 +631,7 @@ enum DocumentStudioTools {
             let projectOnly = (obj["project_only"] as? Bool) ?? true
             let list = projectOnly && projectID != nil
                 ? store.deliverables(forProject: projectID!)
-                : store.deliverables(forThread: threadID)
+                : store.deliverables(forThread: threadID).filter { $0.belongs(to: projectID, thread: threadID) }
             guard !list.isEmpty else {
                 return ("当前还没有已生成的文件成果。", nil)
             }
@@ -629,10 +645,12 @@ enum DocumentStudioTools {
             guard let id = UUID(uuidString: idStr), let item = store.deliverable(by: id) else {
                 throw ToolError.invalidArguments("未找到指定的 deliverable_id。")
             }
-            return (
-                "《\(item.fileName)》（\(item.detailedMetaLine)）原稿内容：\n\n\(item.sourcePreview)",
-                nil
-            )
+            guard item.belongs(to: projectID, thread: threadID) else {
+                throw ToolError.invalidArguments("无法读取其他项目或会话的成果。")
+            }
+            let note = item.characterCount > item.sourcePreview.count ? "（旧版仅保留了预览）" : ""
+            return ("《\(item.fileName)》原稿\(note)\n" + ReaderPage.slice(item.sourcePreview,
+                offset: obj["offset"] as? Int ?? 0, limit: obj["limit"] as? Int ?? 24_000), nil)
 
         default:
             throw ToolError.unknownTool(call.name)

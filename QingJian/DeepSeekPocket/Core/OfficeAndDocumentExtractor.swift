@@ -57,24 +57,15 @@ enum OfficeAndDocumentExtractor {
             sharedStrings = XLSXSharedStringsParser(data: ssData).parse()
         }
 
-        var sheetNames: [String] = []
-        if let wbEntry = reader.entry(named: "xl/workbook.xml"),
-           let wbData = try? reader.readEntry(wbEntry) {
-            sheetNames = XLSXWorkbookParser(data: wbData).parse()
-        }
-
-        let sheetEntries = reader.entries
-            .filter { !$0.isDirectory && $0.name.lowercased().hasPrefix("xl/worksheets/sheet") && $0.name.lowercased().hasSuffix(".xml") }
-            .sorted { numericOrder($0.name) < numericOrder($1.name) }
-
+        let (sheetEntries, sheetNames) = try OfficeParts.ordered(reader, workbook: true)
         guard !sheetEntries.isEmpty else {
             throw ImportFailure("这个 XLSX 文件里没有找到工作表。")
         }
 
         var sections: [String] = []
         for (idx, entry) in sheetEntries.enumerated() {
-            guard let sheetData = try? reader.readEntry(entry) else { continue }
-            let rows = XLSXSheetParser(data: sheetData, sharedStrings: sharedStrings).parse()
+            let sheetData = try reader.readEntry(entry)
+            let rows = try XLSXSheetParser(data: sheetData, sharedStrings: sharedStrings).parse()
             let nonEmptyRows = rows.filter { !$0.allSatisfy { $0.isEmpty } }
             guard !nonEmptyRows.isEmpty else { continue }
             let title = idx < sheetNames.count ? sheetNames[idx] : "工作表 \(idx + 1)"
@@ -96,27 +87,19 @@ enum OfficeAndDocumentExtractor {
     }
 
     private static func extractPPTX(from reader: StreamZipReader) throws -> String {
-        let slideEntries = reader.entries
-            .filter { !$0.isDirectory && $0.name.lowercased().hasPrefix("ppt/slides/slide") && $0.name.lowercased().hasSuffix(".xml") }
-            .sorted { numericOrder($0.name) < numericOrder($1.name) }
-
+        let slideEntries = try OfficeParts.ordered(reader, workbook: false).0
         guard !slideEntries.isEmpty else {
             throw ImportFailure("这个 PPTX 文件里没有找到幻灯片页面。")
         }
 
-        let notesEntries = reader.entries
-            .filter { !$0.isDirectory && $0.name.lowercased().hasPrefix("ppt/notesslides/notesslide") && $0.name.lowercased().hasSuffix(".xml") }
-        let notesMap = Dictionary(notesEntries.map { (numericOrder($0.name), $0) }, uniquingKeysWith: { first, _ in first })
-
         var pages: [String] = []
         for (idx, entry) in slideEntries.enumerated() {
-            let slideNum = numericOrder(entry.name)
             var lines: [String] = []
             if let slideData = try? reader.readEntry(entry) {
                 let text = PPTXSlideParser(data: slideData).parse().trimmingCharacters(in: .whitespacesAndNewlines)
                 if !text.isEmpty { lines.append(text) }
             }
-            if let noteEntry = notesMap[slideNum],
+            if let noteEntry = try OfficeParts.notes(for: entry, in: reader),
                let noteData = try? reader.readEntry(noteEntry) {
                 let noteText = PPTXSlideParser(data: noteData).parse().trimmingCharacters(in: .whitespacesAndNewlines)
                 if !noteText.isEmpty { lines.append("【备注】\n\(noteText)") }
@@ -374,23 +357,69 @@ final class XLSXSharedStringsParser: NSObject, XMLParserDelegate {
     }
 }
 
-final class XLSXWorkbookParser: NSObject, XMLParserDelegate {
-    private let data: Data
-    private var names: [String] = []
+/// Preserve the order in workbook/presentation XML, resolving relationship targets
+/// relative to the owning part. Some older writers omit relationships altogether.
+private final class OfficePartParser: NSObject, XMLParserDelegate {
+    var names: [String] = []
+    var ids: [String] = []
+    var targets: [String: String] = [:]
+    var notes: String?
 
-    init(data: Data) { self.data = data }
-
-    func parse() -> [String] {
+    init(_ data: Data) throws {
+        super.init()
         let parser = XMLParser(data: data)
         parser.delegate = self
-        parser.parse()
-        return names
+        guard parser.parse() else { throw ImportFailure("Office 目录或关系 XML 损坏。") }
     }
 
-    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
-        if localName(elementName) == "sheet", let name = attributeDict["name"], !name.isEmpty {
-            names.append(name)
+    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
+                qualifiedName qName: String?, attributes attr: [String: String] = [:]) {
+        switch localName(elementName) {
+        case "sheet", "sldId":
+            ids.append(attr["r:id"] ?? attr.first(where: { $0.key.hasSuffix(":id") })?.value ?? "")
+            names.append(attr["name"] ?? "")
+        case "Relationship":
+            guard let id = attr["Id"], let path = attr["Target"], attr["TargetMode"] != "External" else { return }
+            targets[id] = path
+            if attr["Type"]?.hasSuffix("/notesSlide") == true { notes = path }
+        default: break
         }
+    }
+}
+
+enum OfficeParts {
+    private static func path(_ target: String, base: String) -> String {
+        let path = target.hasPrefix("/") ? target : "/" + base + "/" + target
+        return String((path as NSString).standardizingPath.dropFirst())
+    }
+
+    static func ordered(_ zip: StreamZipReader, workbook: Bool) throws -> ([StreamZipReader.Entry], [String]) {
+        let base = workbook ? "xl" : "ppt"
+        let file = workbook ? "workbook.xml" : "presentation.xml"
+        let prefix = workbook ? "xl/worksheets/sheet" : "ppt/slides/slide"
+        let main = try zip.entry(named: "\(base)/\(file)").map { try OfficePartParser(zip.readEntry($0)) }
+        if let main, !main.ids.isEmpty, let rel = zip.entry(named: "\(base)/_rels/\(file).rels") {
+            let links = try OfficePartParser(zip.readEntry(rel))
+            let entries = try main.ids.map { id -> StreamZipReader.Entry in
+                guard let target = links.targets[id], let entry = zip.entry(named: path(target, base: base)) else {
+                    throw ImportFailure("Office 目录中缺少关联的工作表或幻灯片。")
+                }
+                return entry
+            }
+            return (entries, main.names)
+        }
+        let entries = zip.entries.filter { $0.name.hasPrefix(prefix) && $0.name.hasSuffix(".xml") }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        return (entries, main?.names ?? [])
+    }
+
+    static func notes(for slide: StreamZipReader.Entry, in zip: StreamZipReader) throws -> StreamZipReader.Entry? {
+        let name = (slide.name as NSString).lastPathComponent
+        if let entry = zip.entry(named: "ppt/slides/_rels/\(name).rels") {
+            guard let target = try OfficePartParser(zip.readEntry(entry)).notes else { return nil }
+            return zip.entry(named: path(target, base: "ppt/slides"))
+        }
+        return zip.entry(named: "ppt/notesSlides/notesSlide\(OfficeAndDocumentExtractor.numericOrder(slide.name)).xml")
     }
 }
 
@@ -403,6 +432,7 @@ final class XLSXSheetParser: NSObject, XMLParserDelegate {
     private var refs: [String] = []
     private var rowNumber = 0
     private var currentRow: [String] = []
+    private var cells = 0
     private var cellType = ""
     private var cellValue = ""
     private var inValue = false
@@ -413,10 +443,10 @@ final class XLSXSheetParser: NSObject, XMLParserDelegate {
         self.sharedStrings = sharedStrings
     }
 
-    func parse() -> [[String]] {
+    func parse() throws -> [[String]] {
         let parser = XMLParser(data: data)
         parser.delegate = self
-        parser.parse()
+        guard parser.parse() else { throw ImportFailure("工作表 XML 损坏或单元格超出上限。") }
         return rows
     }
 
@@ -428,6 +458,20 @@ final class XLSXSheetParser: NSObject, XMLParserDelegate {
             refs = []
             rowNumber = Int(attributeDict["r"] ?? "") ?? (rows.count + 1)
         case "c":
+            if let ref = attributeDict["r"] {
+                var col = 0
+                for b in ref.uppercased().utf8.prefix(while: { (65...90).contains($0) }) {
+                    col = col * 26 + Int(b - 64)
+                    guard col <= 16_384 else { parser.abortParsing(); return }
+                }
+                while refs.count + 1 < col {
+                    refs.append("")
+                    currentRow.append("")
+                    cells += 1
+                }
+            }
+            cells += 1
+            guard cells <= 2_000_000 else { parser.abortParsing(); return }
             refs.append(attributeDict["r"] ?? "R\(rowNumber)C\(refs.count + 1)")
             cellType = attributeDict["t"] ?? ""
             cellValue = ""

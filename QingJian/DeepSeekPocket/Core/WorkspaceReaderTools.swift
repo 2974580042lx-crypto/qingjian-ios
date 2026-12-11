@@ -26,6 +26,7 @@ enum WorkspaceReaderTools {
         ], required: ["action"])),
         ToolSpec(name: "archive_read", description: "按条读取 ZIP，支持内部 Office、PDF、RTF 和 EPUB。", parameters: ToolSpec.object([
             ("action","string","list/read_entry/extract_entry"), ("path","string","压缩包路径"), ("entry","string","包内完整文件名"),
+            ("start_page","integer","包内 PDF 起始页"), ("end_page","integer","包内 PDF 结束页，最多连续 20 页"),
             ("output_file","string","解压到工作区新文件"), ("offset","integer","跳过条目或字符数"), ("limit","integer","返回上限")
         ], required: ["action","path"])),
         ToolSpec(name: "document_read", description: "分页读 Markdown、TXT、PDF、DOCX、PPTX、EPUB，查脚注、备注、表格或渲染 PDF 页。页码、行号从 1 起。", parameters: ToolSpec.object([
@@ -68,12 +69,21 @@ enum WorkspaceReaderTools {
         guard url.lastPathComponent != DriveWorkspaceCache.indexName else { throw ImportFailure("缓存索引仅供同步服务写入。") }
         guard data.count <= StreamZipReader.maximumEntryBytes else { throw ImportFailure("输出文件过大。") }
         try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if append {
+            let binary: Set<String> = ["pdf","zip","cbz","doc","xls","ppt","docx","xlsx","pptx","epub","png","jpg","jpeg","heic","heif","webp","gif","sqlite","sqlite3","db","ipa","bin","rar","7z","gz","tar","bmp","tiff","tif","mov","mp4","mp3","m4a","wav","rtf","pages","numbers","key","exe","dylib"]
+            guard !binary.contains(url.pathExtension.lowercased()), !data.contains(0), String(data: data, encoding: .utf8) != nil else {
+                throw ImportFailure("拒绝追加二进制文件或含 NUL 的文本。请另存为 UTF-8 文本。")
+            }
+        }
         if append && fm.fileExists(atPath: url.path) {
             guard SermoFiles.size(of: url) + Int64(data.count) <= StreamZipReader.maximumEntryBytes else { throw ImportFailure("追加后超过文件上限。") }
-            let handle = try FileHandle(forWritingTo: url)
-            defer { try? handle.close() }
-            try handle.seekToEnd()
-            try handle.write(contentsOf: data)
+            guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { throw ImportFailure("只能追加普通文本文件。") }
+            var original = try Data(contentsOf: url, options: .mappedIfSafe)
+            guard !original.contains(0), String(data: original, encoding: .utf8) != nil else {
+                throw ImportFailure("原文件含 NUL 或不是 UTF-8 文本，拒绝追加。")
+            }
+            original.append(data)
+            try original.write(to: url, options: .atomic)
         } else {
             try data.write(to: url, options: .withoutOverwriting)
         }
@@ -89,8 +99,7 @@ enum WorkspaceReaderTools {
         let offset = num("offset", 0), limit = max(1, min(24_000, num("limit", 12_000)))
         let fm = FileManager.default
         func part(_ source: String) -> Output {
-            let slice = source.dropFirst(offset).prefix(limit)
-            return Output(text: String(slice) + (slice.endIndex < source.endIndex ? "\n…下一段 offset=\(offset + limit)" : ""))
+            Output(text: ReaderPage.slice(source, offset: offset, limit: limit))
         }
         func saved(_ data: Data, _ target: URL) throws -> Output {
             try save(data, to: target, append: action == "append_text")
@@ -143,7 +152,7 @@ enum WorkspaceReaderTools {
                     listing.append("\(path) · \(hit)")
                     if listing.count >= min(limit, 60) { break }
                 }
-                if listing.count >= min(limit, 60) { break }
+                if listing.count >= min(limit, 60) { listing.append("本次已达上限，继续 offset=\(count)，当前文件可用 document_read 搜索。"); break }
             }
             return Output(text: listing.joined(separator: "\n"))
         case ("archive_read", _):
@@ -158,6 +167,16 @@ enum WorkspaceReaderTools {
                 let target = str("output_file").isEmpty ? SermoFiles.safeName((entry.name as NSString).lastPathComponent) : str("output_file")
                 return try saved(data, resolve(target, root: root))
             }
+            #if canImport(PDFKit)
+            if action == "read_entry", entry.name.lowercased().hasSuffix(".pdf") {
+                guard let pdf = PDFDocument(data: data), !pdf.isLocked, pdf.allowsCopying else { throw ImportFailure("包内 PDF 无法读取。") }
+                let first = max(1, num("start_page", 1))
+                let last = min(pdf.pageCount, first + 19, num("end_page", first + 19))
+                guard first <= last else { throw ImportFailure("PDF 页码越界，共 \(pdf.pageCount) 页。") }
+                let pages = (first...last).map { "【第 \($0) 页】\n" + (pdf.page(at: $0 - 1)?.string ?? "") }
+                return part("共 \(pdf.pageCount) 页，本次 \(first)–\(last)，扫描件可 extract_entry 后用 document_read 渲染。\n" + pages.joined(separator: "\n"))
+            }
+            #endif
             guard action == "read_entry", let text = ZipProjectExtractor.decodeEntryContent(data, path: entry.name) else {
                 throw ImportFailure("无法直接读取该条目，可先 extract_entry。")
             }
@@ -171,16 +190,16 @@ enum WorkspaceReaderTools {
             let reader = try LongTextReader(readText(url))
             switch action {
             case "info": return Output(text: "\(url.lastPathComponent) 共 \(reader.characterCount) 字，\(reader.lineCount) 行")
-            case "toc", "outline": return Output(text: reader.outline)
+            case "toc", "outline": return part(reader.outline)
             case "read_section":
                 let key = str("heading").isEmpty ? str("section") : str("heading")
-                return Output(text: try reader.section(heading: key, startLine: num("start_line", 1), lineCount: args["line_count"] as? Int))
+                return Output(text: try reader.section(heading: key, startLine: num("start_line", 1), lineCount: args["line_count"] as? Int, offset: offset, limit: limit))
             case "search":
                 let options = try TextSearchOptions(query: query, args: args)
-                return Output(text: try reader.search(options).joined(separator: "\n\n"))
+                return part(try reader.search(options).joined(separator: "\n\n"))
             case "read_pages":
                 let page = max(1, num("page", num("start_page", 1)))
-                return Output(text: String(reader.text.dropFirst((page-1)*limit).prefix(limit)))
+                return Output(text: ReaderPage.slice(reader.text, offset: args["offset"] == nil ? (page-1)*limit : offset, limit: limit))
             default: throw ImportFailure("文本支持 info、toc、read_section、read_pages 和 search。")
             }
         }
@@ -200,10 +219,13 @@ enum WorkspaceReaderTools {
                 try Task.checkCancellation()
                 let text = try autoreleasepool { try read(number - 1) }
                 if action == "search" {
-                    guard let hit = text.range(of: query, options: .caseInsensitive) else { continue }
-                    result += "第 \(number) 页  \(text[..<hit.lowerBound].suffix(80))\(text[hit.lowerBound...].prefix(200))\n"
+                    var position = text.startIndex
+                    while let hit = text.range(of: query, options: .caseInsensitive, range: position..<text.endIndex), hit.upperBound > position {
+                        result += "第 \(number) 页  \(text[..<hit.lowerBound].suffix(80))\(text[hit.lowerBound...].prefix(200))\n"
+                        position = hit.upperBound
+                        if result.utf8.count > 8_000_000 { throw ImportFailure("匹配过多，请缩小页码范围。") }
+                    }
                 } else { result += "【第 \(number) 页】\n\(text)\n" }
-                if result.utf8.count > (offset + limit) * 4 { break }
             }
             return part(result)
         }
@@ -213,7 +235,7 @@ enum WorkspaceReaderTools {
             if action == "render_page" {
                 guard first <= pdf.pageCount, let page = pdf.page(at: first-1) else { throw ImportFailure("PDF 页码越界。") }
                 let image = try render(page)
-                return Output(text: "PDF 第 \(first) 页，Vision OCR\n\(image.text)", renderedImageJPEG: image.jpeg)
+                return Output(text: "PDF 第 \(first) 页，Vision OCR\n" + ReaderPage.slice(image.text, offset: offset, limit: limit), renderedImageJPEG: image.jpeg)
             }
             return try pages(pdf.pageCount, toc: {
                 var lines = [String]()
@@ -232,7 +254,7 @@ enum WorkspaceReaderTools {
         }
         #endif
         if ext == "epub" {
-            let book = try EpubBook.pages(from: Data(contentsOf: url, options: .mappedIfSafe))
+            let book = try EpubBook.pages(from: StreamZipReader(url: url), requested: action == "read_pages" ? first...last : nil)
             return try pages(book.pages.count, toc: {
                 book.pages.enumerated().map { "\($0.offset+1) \($0.element.title ?? "")" }.joined(separator: "\n")
             }, read: { book.pages[$0].text })
@@ -241,10 +263,6 @@ enum WorkspaceReaderTools {
         func xml(_ name: String) throws -> Data {
             guard let entry = zip.entry(named: name) else { return Data() }
             return try zip.readEntry(entry)
-        }
-        func entries(_ prefix: String) -> [StreamZipReader.Entry] {
-            zip.entries.filter { $0.name.hasPrefix(prefix) && $0.name.hasSuffix(".xml") }
-                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         }
         switch ext {
         case "docx":
@@ -270,16 +288,16 @@ enum WorkspaceReaderTools {
                 "按分页符和每 3000 字分段，不等同排版页码\n" + chunks.enumerated().map { "\($0.offset+1) \($0.element.prefix(36))" }.joined(separator: "\n")
             }, read: { chunks[$0] })
         case "pptx":
-            let slides = entries("ppt/slides/slide")
+            let slides = try OfficeParts.ordered(zip, workbook: false).0
             return try pages(slides.count, toc: { slides.map(\.name).joined(separator: "\n") }, read: { idx in
                 let entry = slides[idx]
                 let slide = PPTXSlideParser(data: try zip.readEntry(entry)).parse()
-                let notes = PPTXSlideParser(data: try xml("ppt/notesSlides/notesSlide\(OfficeAndDocumentExtractor.numericOrder(entry.name)).xml")).parse()
+                let noteData = try OfficeParts.notes(for: entry, in: zip).map { try zip.readEntry($0) }
+                let notes = noteData.map { PPTXSlideParser(data: $0).parse() } ?? ""
                 return slide + (notes.isEmpty ? "" : "\n【备注】\n" + notes)
             })
         case "xlsx":
-            let sheets = entries("xl/worksheets/sheet")
-            let labels = XLSXWorkbookParser(data: try xml("xl/workbook.xml")).parse()
+            let (sheets, labels) = try OfficeParts.ordered(zip, workbook: true)
             let titles = sheets.indices.map { $0 < labels.count ? labels[$0] : "工作表 \($0+1)" }
             if action == "info" || action == "toc" {
                 return part(titles.enumerated().map { "\($0.offset+1) \($0.element)" }.joined(separator: "\n"))
@@ -293,7 +311,7 @@ enum WorkspaceReaderTools {
                 if !sheet.isEmpty && titles[i] != sheet && String(i+1) != sheet { continue }
                 if sheet.isEmpty && action != "search" && i > 0 { break }
                 let parser = XLSXSheetParser(data: try zip.readEntry(entry), sharedStrings: strings)
-                let rows = parser.parse()
+                let rows = try parser.parse()
                 for (idx,row) in rows.enumerated() {
                     let n = parser.rowNumbers[idx]
                     if n < start { continue }
@@ -304,7 +322,7 @@ enum WorkspaceReaderTools {
                     } else if n <= min(start + 499, num("end_row", start + 49)) {
                         result += "\(titles[i]) 第 \(n) 行 " + row.joined(separator: "\t") + "\n"
                     }
-                    if result.utf8.count > (offset + limit) * 4 { return part(result) }
+                    if result.utf8.count > 8_000_000 { throw ImportFailure("匹配过多，请缩小工作表或行范围。") }
                 }
             }
             return part(result)

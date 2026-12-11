@@ -436,7 +436,7 @@ struct ProjectFilesSheet: View {
                             ok += 1
                             lines.append("✓ \(res.doc.name)（\(res.doc.characterCount.formatted()) 字，已建全文索引）")
                         } else {
-                            let imported = try await DocumentTextImporter.load(url, apiKey: store.apiKey)
+                            let imported = try await DocumentTextImporter.load(url, apiKey: store.apiKey, workspaceRoot: store.workspaceRoot(for: projectID))
                             guard var latest = store.project(projectID) else { continue }
                             var doc = ProjectDocument(name: imported.name, text: imported.text)
                             doc.isIncluded = latest.studySubject == nil && (latest.includedCharacters + doc.text.count <= ChatProject.documentCharacterLimit)

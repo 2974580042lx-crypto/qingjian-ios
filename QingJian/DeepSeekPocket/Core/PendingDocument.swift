@@ -56,6 +56,7 @@ enum PendingDocumentCodec {
         let trimmedUser = userText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !documents.isEmpty else { return userText }
 
+        let budget = max(800, min(documents.count == 1 ? 100_000 : 42_000, max(0, 240_000 - trimmedUser.count) / documents.count))
         let blocks = documents.map { doc -> String in
             let safeName = doc.name
                 .replacingOccurrences(of: "|", with: "｜")
@@ -65,8 +66,13 @@ enum PendingDocumentCodec {
                 .replacingOccurrences(of: "|", with: "")
                 .replacingOccurrences(of: "]]", with: "")
                 .replacingOccurrences(of: "\n", with: "")
-            let safeBody = doc.text.replacingOccurrences(of: endTag, with: escapedEndTag)
-            return "\(startPrefix)\(safeName)|\(safeExt)|\(doc.characterCount)\(startSuffix)\n\(safeBody)\n\(endTag)"
+            var safeBody = doc.text.replacingOccurrences(of: endTag, with: escapedEndTag)
+            if safeBody.count > budget {
+                // Keep the importer’s path footer even when files were added one at a time.
+                let tail = min(600, budget / 2)
+                safeBody = String(safeBody.prefix(max(0, budget - tail - 4))) + "\n…\n" + safeBody.suffix(tail)
+            }
+            return "\(startPrefix)\(safeName)|\(safeExt)|\(safeBody.count)\(startSuffix)\n\(safeBody)\n\(endTag)"
         }.joined(separator: "\n\n")
 
         if trimmedUser.isEmpty {

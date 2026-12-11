@@ -9,12 +9,11 @@ import WebKit
 final class SandboxedJSAndWebVerifier {
     static let defaultTimeoutSeconds: TimeInterval = 5.0
 
-    func run(_ action: SandboxAction) async -> SandboxExecutionReport {
+    func run(_ action: SandboxAction, root: URL) async -> SandboxExecutionReport {
         switch action {
         case .runJS, .runJSWithOptions:
             guard let options = action.resolvedJSOptions else { return SandboxExecutionReport(ok: false) }
             do {
-                let root = try SermoFiles.root()
                 let fileText = try await Task.detached {
                     try options.inputFile.map { try WorkspaceReaderTools.readText(WorkspaceReaderTools.resolve($0, root: root)) }
                 }.value

@@ -24,8 +24,8 @@ enum SavedFileLook {
 
     static func label(_ ext: String) -> String { ext.isEmpty ? "文件" : ext.uppercased() }
 
-    static func url(of file: SavedFile) -> URL? {
-        guard let root = try? SermoFiles.root(),
+    @MainActor static func url(of file: SavedFile, store: AppStore) -> URL? {
+        guard store.canOpenSavedFile(file), let root = try? store.workspaceRoot(for: file.workspaceProjectID),
               let url = SermoFiles.resolve(file.relativePath, in: root),
               FileManager.default.fileExists(atPath: url.path) else { return nil }
         return url
@@ -41,6 +41,7 @@ enum SavedFileLook {
 
 @MainActor
 struct SavedFileRow: View {
+    @EnvironmentObject private var store: AppStore
     @Environment(\.fileWorkDisplay) private var fileWork
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var landingScale: CGFloat = 1
@@ -49,7 +50,7 @@ struct SavedFileRow: View {
     let open: () -> Void
 
     var body: some View {
-        let present = SavedFileLook.url(of: file) != nil
+        let present = SavedFileLook.url(of: file, store: store) != nil
         Button {
             Haptic.tap()
             open()
@@ -115,12 +116,13 @@ struct SavedFileRowList: View {
 
 @MainActor
 struct SavedFileSheet: View {
+    @EnvironmentObject private var store: AppStore
     let file: SavedFile
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        let url = SavedFileLook.url(of: file)
+        let url = SavedFileLook.url(of: file, store: store)
         NavigationStack {
             Group {
                 if let url {

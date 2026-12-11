@@ -292,10 +292,10 @@ enum DocumentTextImporter {
     ]
 
     static func load(_ url: URL, maxCharacters: Int = ChatProject.documentCharacterLimit,
-                     apiKey: String = "") async throws -> ImportedTextDocument {
+                     apiKey: String = "", workspaceRoot: URL? = nil) async throws -> ImportedTextDocument {
         try Task.checkCancellation()
         let work = Task.detached(priority: .userInitiated) {
-            try await read(url, maxCharacters: maxCharacters, apiKey: apiKey)
+            try await read(url, maxCharacters: maxCharacters, apiKey: apiKey, workspaceRoot: workspaceRoot)
         }
         return try await withTaskCancellationHandler(operation: {
             let document = try await work.value
@@ -304,7 +304,7 @@ enum DocumentTextImporter {
         }, onCancel: { work.cancel() })
     }
 
-    private static func read(_ url: URL, maxCharacters: Int, apiKey: String) async throws -> ImportedTextDocument {
+    private static func read(_ url: URL, maxCharacters: Int, apiKey: String, workspaceRoot: URL?) async throws -> ImportedTextDocument {
         guard maxCharacters > 0 else { throw ImportFailure("可导入字数不足，请先缩短当前内容。") }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -332,9 +332,7 @@ enum DocumentTextImporter {
                         throw ImportFailure("请选择普通文件。")
                     }
                     guard size <= 100 * 1024 * 1024 else { throw ImportFailure("附件超过 100 MB 上限。") }
-                    guard let path = mirrorAttachmentToWorkspace(local, preferredName: url.lastPathComponent) else {
-                        throw ImportFailure("附件未能保存到工作区，请检查可用空间。")
-                    }
+                    let path = try mirrorAttachmentToWorkspace(local, preferredName: url.lastPathComponent, root: workspaceRoot)
                     let text = "附件：\(url.lastPathComponent)\n大小：\(size) 字节\n扩展名：\(ext.isEmpty ? "无" : ext)\n工作区路径：\(path)\n未提取正文，可按需使用 workspace_manage、archive_read 或 sandbox_run_js 读取。"
                     return ImportedTextDocument(name: url.lastPathComponent, text: text, warnings: [])
                 }
@@ -371,7 +369,7 @@ enum DocumentTextImporter {
                     }
                     let zipBudget = isLibraryMode ? min(maxCharacters, 2_000_000) : min(maxCharacters, ZipProjectExtractor.defaultCharacterBudget)
                     let extracted = try ZipProjectExtractor.extract(url: local, maxCharacters: zipBudget)
-                    let mirroredPath = !isLibraryMode ? mirrorAttachmentToWorkspace(local, preferredName: url.lastPathComponent) : nil
+                    let mirroredPath = !isLibraryMode ? try mirrorAttachmentToWorkspace(local, preferredName: url.lastPathComponent, root: workspaceRoot) : nil
                     return (extracted, mirroredPath)
                 }
             }
@@ -406,7 +404,7 @@ enum DocumentTextImporter {
                     case "pptx": text = try OfficeAndDocumentExtractor.extractPPTX(url: local)
                     default: throw ImportFailure("不支持的文档格式。")
                     }
-                    let mirroredPath = !isLibraryMode ? mirrorAttachmentToWorkspace(local, preferredName: url.lastPathComponent) : nil
+                    let mirroredPath = !isLibraryMode ? try mirrorAttachmentToWorkspace(local, preferredName: url.lastPathComponent, root: workspaceRoot) : nil
                     return (text, mirroredPath)
                 }
             }
@@ -440,8 +438,8 @@ enum DocumentTextImporter {
                 guard (info.fileSize ?? 0) <= limit else { throw oversized(isPDF, bytes: limit) }
                 let data = try Data(contentsOf: local, options: .mappedIfSafe)
                 guard data.count <= limit else { throw oversized(isPDF, bytes: limit) }
-                let shouldMirror = !isLibraryMode && (isPDF || isOfficeOrEbook || data.count > maxCharacters)
-                let mirroredPath = shouldMirror ? mirrorAttachmentToWorkspace(local, preferredName: url.lastPathComponent) : nil
+                let shouldMirror = !isLibraryMode
+                let mirroredPath = shouldMirror ? try mirrorAttachmentToWorkspace(local, preferredName: url.lastPathComponent, root: workspaceRoot) : nil
                 return (data, mirroredPath)
             }
         }
@@ -652,16 +650,16 @@ enum DocumentTextImporter {
         return isZip
     }
 
-    private static func mirrorAttachmentToWorkspace(_ localURL: URL, preferredName: String) -> String? {
-        guard let root = try? SermoFiles.root() else { return nil }
-        guard let inboxDir = try? WorkspaceReaderTools.resolve("导入附件", root: root) else { return nil }
+    private static func mirrorAttachmentToWorkspace(_ localURL: URL, preferredName: String, root: URL?) throws -> String {
+        guard let root else { throw ImportFailure("缺少可访问的工作区。") }
+        guard let inboxDir = try? WorkspaceReaderTools.resolve("导入附件", root: root) else { throw ImportFailure("附件未能保存到工作区，请检查可用空间。") }
         do {
             try FileManager.default.createDirectory(at: inboxDir, withIntermediateDirectories: true)
             let safe = SermoFiles.safeName(preferredName, fallback: "attachment")
             var target = inboxDir.appendingPathComponent(safe)
             let sourceSize = SermoFiles.size(of: localURL)
             if FileManager.default.fileExists(atPath: target.path) {
-                guard (try? FileManager.default.destinationOfSymbolicLink(atPath: target.path)) == nil else { return nil }
+                guard (try? FileManager.default.destinationOfSymbolicLink(atPath: target.path)) == nil else { throw ImportFailure("附件未能保存到工作区，请检查可用空间。") }
                 if SermoFiles.size(of: target) == sourceSize, FileManager.default.contentsEqual(atPath: localURL.path, andPath: target.path) {
                     try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: target.path)
                     return "导入附件/\(target.lastPathComponent)"
@@ -673,7 +671,7 @@ enum DocumentTextImporter {
             pruneMirroredAttachments(in: inboxDir)
             return "导入附件/\(target.lastPathComponent)"
         } catch {
-            return nil
+            throw ImportFailure("附件未能保存到工作区，请检查可用空间。")
         }
     }
 

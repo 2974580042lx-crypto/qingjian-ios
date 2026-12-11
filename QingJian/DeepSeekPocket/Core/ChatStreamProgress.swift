@@ -19,8 +19,8 @@ struct ChatStreamProgress: Sendable {
     var elapsedSeconds: Int
     var receivedBytes: Int
     var httpStatus: Int?
-    func diagnostic(model: String) -> String {
-        "服务：api.deepseek.com\n模型：\(model)\n阶段：\(phase.rawValue)\n等待：\(elapsedSeconds) 秒\n接收：\(receivedBytes) 字节\nHTTP：\(httpStatus.map(String.init) ?? "尚未收到")"
+    func diagnostic(model: String, endpoint: String = "DeepSeek") -> String {
+        "服务：\(endpoint)\n模型：\(model)\n阶段：\(phase.rawValue)\n等待：\(elapsedSeconds) 秒\n接收：\(receivedBytes) 字节\nHTTP：\(httpStatus.map(String.init) ?? "尚未收到")"
     }
 }
 
@@ -34,6 +34,7 @@ final class StreamProgressTracker: ObservableObject {
             if progress?.phase != newValue?.phase { objectWillChange.send() }
         }
     }
+    var startedAt = Date()
     var lastDiagnostic: String?
 }
 

@@ -89,6 +89,12 @@ struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
     var directive: String?
     // Shown under the marker for you to read (1.9.0).
     var directiveDetail: String?
+    var finishReason: String?
+    var interruptedRound: ToolRoundState?
+    var canResume: Bool {
+        state == .stopped || finishReason == "length" ||
+            (state == .failed && (!content.isEmpty || !reasoning.isEmpty || toolActivity?.isEmpty == false))
+    }
     var requestUsageSummary: String? {
         guard usage != nil || lastRequestUsage != nil else { return nil }
         var parts: [String] = []

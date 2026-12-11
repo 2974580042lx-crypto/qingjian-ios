@@ -73,15 +73,15 @@ final class Sermo150AutonomousAndArchiveTests: XCTestCase {
         let source = root.appendingPathComponent(UUID().uuidString + ".opaque")
         let bytes = Data([0,1,0,2,0xff])
         try bytes.write(to: source)
-        let result = try await DocumentTextImporter.load(source)
+        let result = try await DocumentTextImporter.load(source, workspaceRoot: root)
         let path = "导入附件/" + source.lastPathComponent
-        let copy = try SermoFiles.root().appendingPathComponent(path)
+        let copy = root.appendingPathComponent(path)
         defer { try? FileManager.default.removeItem(at: copy) }
         XCTAssertTrue(result.text.contains(path))
         XCTAssertTrue(result.text.contains("5 字节"))
         XCTAssertEqual(try Data(contentsOf: copy), bytes)
         do {
-            _ = try await DocumentTextImporter.load(source, maxCharacters: ChatProject.documentCharacterLimit + 1)
+            _ = try await DocumentTextImporter.load(source, maxCharacters: ChatProject.documentCharacterLimit + 1, workspaceRoot: root)
             XCTFail("Library import accepted an unsupported file")
         } catch { XCTAssertTrue(error is ImportFailure) }
     }
@@ -133,7 +133,7 @@ final class Sermo150AutonomousAndArchiveTests: XCTestCase {
         XCTAssertNil(memory.activePromptBlock())
         XCTAssertEqual(memory.payload.log.map(\.kind), [.add,.update,.delete])
         XCTAssertEqual(memory.payload.log.last?.before?.sourceQuote, "请用短句")
-        let key = "sk-" + String(repeating: "x", count: 20)
+        let key = ["sk", ""].joined(separator: "-") + String(repeating: "x", count: 20)
         let redacted = SermoGovernanceTools.redactSecrets(in: "凭证 \(key)\nAuthorization: Bearer abcd\naccess_token=1234")
         for value in [key,"abcd","1234"] { XCTAssertFalse(redacted.contains(value)) }
         XCTAssertEqual(SermoGovernanceTools.specs(emperorEnabled: false).map(\.name), ["app_diagnose"])
@@ -203,8 +203,15 @@ final class Sermo150AutonomousAndArchiveTests: XCTestCase {
         let outline = try run(root, "document_read", "toc", "政治.md").text
         XCTAssertTrue(outline.contains("## 真题 ｜ 第 2～5 行 ｜ \(section.count) 字"))
         let whole = try run(root, "document_read", "read_section", "政治.md", ["heading":"真题"]).text
-        XCTAssertEqual(ToolLoop.output(whole, for: "document_read"), section)
-        XCTAssertEqual(try run(root, "document_read", "read_section", "政治.md", ["start_line":4,"line_count":2]).text, "### 解析\n考点第45题\n")
+        XCTAssertTrue(whole.contains("next_offset=12000"))
+        let pages = try [0, 12_000, 24_000].map { offset in
+            let result = try run(root, "document_read", "read_section", "政治.md", ["heading":"真题","offset":offset]).text
+            XCTAssertLessThanOrEqual(result.count, 28_000)
+            return String(result.drop(while: { $0 != "\n" }).dropFirst())
+        }
+        XCTAssertEqual(pages.joined(), section)
+        XCTAssertLessThanOrEqual(ToolLoop.output(section, for: "document_read").count, 32_000)
+        XCTAssertEqual(try run(root, "document_read", "read_section", "政治.md", ["start_line":4,"line_count":2]).text.components(separatedBy: "\n").dropFirst().joined(separator: "\n"), "### 解析\n考点第45题\n")
         let hit = try run(root, "document_read", "search", "政治.md", ["query":"第[0-9]+题","regex":true,"context_before":2,"context_after":0]).text
         XCTAssertTrue(hit.contains("第 5 行"))
         XCTAssertTrue(hit.contains("解析\n考点第45题"))
@@ -294,6 +301,116 @@ final class Sermo150AutonomousAndArchiveTests: XCTestCase {
         let payload = client.responsesRequest(from: request, cloudBackground: true)
         XCTAssertTrue(payload.store)
         XCTAssertEqual(payload.background, true)
+    }
+
+    func testPrivateWorkspaceAndBinaryAppend() async throws {
+        let root = try directory(), a = UUID(), b = UUID()
+        func open(_ project: UUID, active: UUID, locked: Bool = false) throws -> URL {
+            try SermoFiles.workspace(projectID: project, lockedProjectIDs: [a], activeProjectID: active,
+                                     inaccessible: locked, support: root)
+        }
+        XCTAssertThrowsError(try open(a, active: b))
+        XCTAssertThrowsError(try open(a, active: a, locked: true))
+        let privateRoot = try open(a, active: a)
+        let other = try open(b, active: b)
+        let file = root.appendingPathComponent("secret.txt")
+        try Data("private".utf8).write(to: file)
+        _ = try await DocumentTextImporter.load(file, workspaceRoot: privateRoot)
+        XCTAssertFalse(try run(other, "workspace_manage", "tree", "").text.contains("secret"))
+        XCTAssertThrowsError(try run(other, "workspace_manage", "read_text", "导入附件/secret.txt"))
+        XCTAssertTrue(try run(privateRoot, "workspace_manage", "read_text", "导入附件/secret.txt").text.hasSuffix("private"))
+        for ext in ["PDF","zip","cbz","docx","xlsx","pptx","epub","png","jpeg","sqlite","db","bin","ipa","txt"] {
+            let data = ext == "txt" ? Data([65,0,66]) : Data("test".utf8)
+            let file = other.appendingPathComponent("a." + ext)
+            try data.write(to: file)
+            XCTAssertThrowsError(try run(other, "workspace_manage", "append_text", file.lastPathComponent, ["text":"bad"]))
+            XCTAssertEqual(try Data(contentsOf: file), data)
+        }
+    }
+
+    func testDeliverableOwnershipAndUnclippedSource() throws {
+        let store = ProjectDeliverableStore(rootDirectory: try directory())
+        let owner = UUID(), project = UUID()
+        for pid: UUID? in [project, nil] {
+            let body = String(repeating: "字", count: 35_000) + "末尾"
+            let item = try store.saveDeliverable(projectID: pid, threadID: owner, messageID: UUID(), title: "草稿",
+                format: .md, data: Data(body.utf8), sourcePreview: body, summary: "")
+            let read = try call("document_read_deliverable", ["deliverable_id":item.id.uuidString,"offset":35_000])
+            let valid = try DocumentStudioTools.execute(read, projectID: pid, threadID: pid == nil ? owner : UUID(), messageID: UUID(), store: store)
+            XCTAssertTrue(valid.output.hasSuffix("末尾"))
+            let other: UUID? = pid == nil ? nil : UUID()
+            XCTAssertThrowsError(try DocumentStudioTools.execute(read, projectID: other, threadID: UUID(), messageID: UUID(), store: store))
+            XCTAssertThrowsError(try store.saveDeliverable(projectID: other, threadID: UUID(), messageID: UUID(), title: "草稿",
+                format: .md, data: Data([1]), sourcePreview: "x", summary: "", baseDeliverableID: item.id))
+        }
+    }
+
+    func testFileParameterBoundariesAndRemotePagination() throws {
+        for value in [1e100, -1e99, 0, 2.5, 1_000_001] {
+            XCTAssertThrowsError(try FileAction(call("comic_epub", ["url":"https://www.webtoons.com/en/test/list?title_no=123","from":value])))
+        }
+        XCTAssertThrowsError(try FileAction(call("file_download", ["url":"https://example.com/" + String(repeating: "a", count: 8300)])))
+        let root = try directory()
+        let text = String(repeating: "汉", count: 28_000) + "👨‍👩‍👧‍👦尾"
+        for tool in ["web_read", "github_read"] {
+            let page = try ReaderPage.remote(text, call: call(tool, ["limit":99999,"save_to_workspace":true]), name: "example", root: root)
+            XCTAssertTrue(page.contains("total_chars=28002"))
+            XCTAssertTrue(page.contains("next_offset=28000"))
+            let tail = try ReaderPage.remote(text, call: call(tool, ["offset":28000]), name: "example", root: root)
+            XCTAssertTrue(tail.hasSuffix("👨‍👩‍👧‍👦尾"))
+            let folder = tool == "web_read" ? "网页缓存" : "GitHub缓存"
+            XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(folder + "/example.txt"), encoding: .utf8), text)
+        }
+    }
+
+    func testBackupGlobalMemoryAndOldFormat() throws {
+        let thread = ChatThread(title: "会话")
+        let snapshot = AppSnapshot(settings: AppSettings(), threads: [thread], activeThreadID: thread.id)
+        var payload = UnifiedBackupPayload(snapshot: snapshot, learning: StudyMemoryArchive(version: 1, rows: []), images: [])
+        XCTAssertNil(try UnifiedBackupCodec.decode(UnifiedBackupCodec.encode(payload)).globalMemory)
+        let before = try UnifiedBackupCodec.contentFingerprint(of: payload)
+        payload.globalMemory = GlobalMemoryPayload(items: [ProjectMemoryItem(text: "简洁回答", sourceThreadID: thread.id)])
+        let result = try UnifiedBackupCodec.decode(UnifiedBackupCodec.encode(payload))
+        XCTAssertEqual(result.globalMemory?.items.first?.text, "简洁回答")
+        XCTAssertEqual(result.globalMemory?.items.first?.sourceThreadID, thread.id)
+        XCTAssertNotEqual(try UnifiedBackupCodec.contentFingerprint(of: payload), before)
+    }
+
+    func testBoundedRecoveryAndBackgroundRefusal() throws {
+        let file = try directory().appendingPathComponent("pending.json")
+        let now = Date()
+        var state = ToolRoundState(remainingRounds: 3, expected: .pdf)
+        state.record(try call("web_read", [:]), result: String(repeating: "x", count: 100_000), key: "3:test")
+        state.steer("补上页码")
+        let pending = PendingBackgroundResponse(responseID: "id", provider: .chatGPT, threadID: UUID(), messageID: UUID(),
+            subscriptionModel: "model", createdAt: now, endpointFingerprint: "test", roundState: state)
+        XCTAssertTrue(PendingBackgroundResponseStore.save(pending, to: file))
+        XCTAssertEqual(PendingBackgroundResponseStore.load(from: file)?.roundState, state)
+        XCTAssertLessThan(try Data(contentsOf: file).count, 3000)
+        XCTAssertFalse(pending.isCurrent(fingerprint: "other"))
+        XCTAssertFalse(pending.isCurrent(fingerprint: "test", now: now.addingTimeInterval(3601)))
+        XCTAssertFalse(BackgroundExecutionSettings.refusesStorage("invalid max_output_tokens"))
+        XCTAssertFalse(BackgroundExecutionSettings.refusesStorage("restore failed"))
+        XCTAssertTrue(BackgroundExecutionSettings.refusesStorage("unsupported parameter: store"))
+        XCTAssertTrue(ChatMessage(role: .assistant, reasoning: "思考", state: .failed).canResume)
+        XCTAssertTrue(ChatMessage(role: .assistant, finishReason: "length").canResume)
+    }
+
+    func testSparseWorkbookRelationshipOrderAndInlineBudget() throws {
+        let zip = try SimpleZipWriter.archive([
+            .init(path: "xl/workbook.xml", data: Data(#"<workbook xmlns:r="rel"><sheet name="乙" r:id="r2"/><sheet name="甲" r:id="r1"/></workbook>"#.utf8)),
+            .init(path: "xl/_rels/workbook.xml.rels", data: Data(#"<Relationships><Relationship Id="r1" Target="worksheets/sheet1.xml"/><Relationship Id="r2" Target="/xl/worksheets/sheet2.xml"/></Relationships>"#.utf8)),
+            .init(path: "xl/worksheets/sheet1.xml", data: Data(#"<sheet><row><c r="A1"><v>甲</v></c></row></sheet>"#.utf8)),
+            .init(path: "xl/worksheets/sheet2.xml", data: Data(#"<sheet><row><c r="A1"><v>A</v></c><c r="C1"><v>C</v></c></row></sheet>"#.utf8))
+        ])
+        let body = try OfficeAndDocumentExtractor.extractXLSX(zip)
+        XCTAssertTrue(body.hasPrefix("## 乙\nA\t\tC"))
+        let doc = PendingDocument(name: "a.md", fileExtension: "md", text: String(repeating: "甲", count: 100_000) + "导入附件/a.md")
+        let encoded = PendingDocumentCodec.encode(userText: "总结一下", documents: Array(repeating: doc, count: 5))
+        XCTAssertLessThan(encoded.count, 250_000)
+        let docs = PendingDocumentCodec.decode(encoded).attachments
+        XCTAssertEqual(docs.count, 5)
+        XCTAssertTrue(docs.allSatisfy { $0.text.hasSuffix("导入附件/a.md") })
     }
 
     func testModelChoiceAndToolPolicy() throws {

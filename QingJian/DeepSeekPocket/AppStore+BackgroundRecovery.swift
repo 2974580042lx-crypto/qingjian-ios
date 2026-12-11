@@ -20,9 +20,33 @@ extension AppStore {
     func responseFingerprint(_ provider: AIProvider) -> String {
         let value: String
         if provider == .compatible {
-            value = ((try? compatible.configuration.validatedURL().absoluteString) ?? "") + "|" + compatible.configuration.activeModel
+            value = ((try? compatible.configuration.validatedURL().absoluteString) ?? "") + "|" + compatible.configuration.activeModel + "|" + compatible.activeAPIKey
         } else { value = subscription.accountLabel }
         return SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    func availablePendingResponse(releaseLocked: Bool = false) -> PendingBackgroundResponse? {
+        guard let pending = PendingBackgroundResponseStore.load() else { return nil }
+        let owner = threads.first { $0.id == pending.threadID }
+        let unavailable = owner.map { isHidden($0) || (project($0.projectID)?.isLocked == true && activeThread?.projectID != $0.projectID) } ?? true
+        guard pending.isCurrent(fingerprint: responseFingerprint(pending.provider)),
+              owner?.messages.last?.id == pending.messageID, !(releaseLocked && unavailable) else {
+            if activeRemoteResponse?.messageID == pending.messageID { activeRemoteResponse = nil }
+            PendingBackgroundResponseStore.clear()
+            noticeMessage = "先前云端任务已过期、账户已变更或项目已锁定。本地已保留的回答可继续生成。"
+            return nil
+        }
+        return pending
+    }
+
+    func abandonPendingResponse() {
+        guard let pending = PendingBackgroundResponseStore.load() else { return }
+        if generatingThreadID == pending.threadID { stopGeneration() }
+        else {
+            clearRemoteResponse(for: pending.messageID)
+            cancelRemoteResponse(pending)
+        }
+        noticeMessage = "已移除本地恢复任务，并尝试取消对应的云端请求。"
     }
 
     func clearRemoteResponse(for id: UUID) {
@@ -42,7 +66,14 @@ extension AppStore {
     func isRecoverableStreamDisconnect(_ error: Error) -> Bool {
         if case ChatError.incompleteStream = error { return true }
         if error is ChatConnectionFailure || error as? CompatibleEndpointError == .offline { return true }
-        if let error = error as? SubscriptionError { return error == .incomplete || error == .timeout }
+        if let error = error as? SubscriptionError {
+            if case .service(_, let status) = error { return status == 429 || status >= 500 }
+            return error == .incomplete || error == .timeout
+        }
+        if let error = error as? CompatibleEndpointError {
+            if case .http(let status) = error { return status == 429 || status >= 500 }
+            if error == .rateLimited { return true }
+        }
         if let error = error as? URLError {
             return [.networkConnectionLost, .timedOut, .notConnectedToInternet, .cannotConnectToHost,
                     .cannotFindHost, .dnsLookupFailed, .cancelled, .dataNotAllowed].contains(error.code)
@@ -54,9 +85,9 @@ extension AppStore {
         guard !isPreview, !isGenerating, canPersist,
               let thread = threads.first(where: { $0.id == threadID }), !isHidden(thread),
               let answer = thread.messages.last, answer.id == messageID, answer.role == .assistant,
-              answer.state == .stopped || (answer.state == .failed && !answer.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+              answer.canResume
         else { return }
-        if let pending = PendingBackgroundResponseStore.load(), pending.messageID == messageID,
+        if let pending = availablePendingResponse(), pending.messageID == messageID,
            pending.endpointFingerprint == responseFingerprint(pending.provider) {
             resumePendingBackgroundResponseIfNeeded()
             return
@@ -68,7 +99,7 @@ extension AppStore {
 
     func resumePendingBackgroundResponseIfNeeded() {
         guard !isPreview, canPersist, !isGenerating, backgroundRecoveryTask == nil,
-              UIApplication.shared.applicationState == .active, let pending = PendingBackgroundResponseStore.load() else { return }
+              UIApplication.shared.applicationState == .active, let pending = availablePendingResponse() else { return }
         let tid = pending.threadID, mid = pending.messageID
         guard let ti = threads.firstIndex(where: { $0.id == tid }),
               let answer = threads[ti].messages.last, answer.id == mid, answer.role == .assistant,
@@ -77,11 +108,14 @@ extension AppStore {
             activeRemoteResponse = nil
             return
         }
-        guard !isHidden(threads[ti]), pending.endpointFingerprint == responseFingerprint(pending.provider),
+        guard !isHidden(threads[ti]), project(threads[ti].projectID)?.isLocked != true || activeThread?.projectID == threads[ti].projectID,
+              pending.endpointFingerprint == responseFingerprint(pending.provider),
               isReady(pending.provider) else { return }
         let prefix = String(decoding: answer.content.utf8.prefix(max(0, pending.prefixContentBytes ?? 0)), as: UTF8.self)
         let reasoningPrefix = String(decoding: answer.reasoning.utf8.prefix(max(0, pending.prefixReasoningBytes ?? 0)), as: UTF8.self)
         activeRemoteResponse = pending
+        toolRoundState = pending.roundState ?? ToolRoundState()
+        progressTracker.startedAt = Date()
         countedUsageBeforeContinuation = pending.countedUsage
         generatingThreadID = tid
         let mi = threads[ti].messages.count - 1
@@ -116,7 +150,7 @@ extension AppStore {
                         try ResponsesStreamDecoder.parseCompletedResponse(data)
                     }.value
                     try Task.checkCancellation()
-                    guard self.activeRemoteResponse == pending, UIApplication.shared.applicationState == .active,
+                    guard self.activeRemoteResponse?.responseID == pending.responseID, UIApplication.shared.applicationState == .active,
                           self.responseFingerprint(pending.provider) == pending.endpointFingerprint,
                           let chat = self.threads.first(where: { $0.id == tid }), chat.messages.last?.id == mid, !self.isHidden(chat) else { break }
                     if let error = parsed.errorMessage {
@@ -155,7 +189,7 @@ extension AppStore {
                         state = parsed.status == "completed" ? .complete : .stopped
                         note = state == .complete ? nil : "回答未完成，可以继续生成。"
                     }
-                    self.clearRemoteResponse(for: mid)
+                    if toolEvents == nil { self.clearRemoteResponse(for: mid) }
                     break
                 }
             } catch {
@@ -171,6 +205,7 @@ extension AppStore {
             if let events = toolEvents, !Task.isCancelled,
                var current = self.threads.first(where: { $0.id == tid })?.messages.last, current.id == mid {
                 current.usage = pending.previousUsage
+                current.interruptedRound = self.toolRoundState
                 if self.startGeneration(threadID: tid, providerOverride: pending.provider, continuing: current, recoveredEvents: events) {
                     return
                 }

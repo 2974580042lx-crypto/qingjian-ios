@@ -347,14 +347,14 @@ final class GoogleDriveStore: NSObject, ObservableObject, ASWebAuthenticationPre
         return file
     }
 
-    private func cachedFile(_ file: DriveFile, force: Bool = false) async throws -> (DriveCacheRecord, Bool) {
+    private func cachedFile(_ file: DriveFile, cache: DriveWorkspaceCache, force: Bool = false) async throws -> (DriveCacheRecord, Bool) {
         guard !file.isFolder, !file.isGoogleNative || file.readPlan != nil else { throw DriveError.unsupported("该云盘类型不支持导出。") }
-        let cache = DriveWorkspaceCache.shared
+        if let bytes = file.size.flatMap(Int64.init), bytes > 500 * 1024 * 1024 { throw DriveError.unsupported("缓存文件不能超过 500 MB。") }
         if !force, let existing = try await cache.cached(file) { return (existing, true) }
         var formats: [(String?, String?)] = [(nil,nil)]
         switch file.mimeType {
         case "application/vnd.google-apps.document": formats = [("text/markdown","md"), ("text/plain","txt")]
-        case "application/vnd.google-apps.spreadsheet": formats = [("text/csv","csv")]
+        case "application/vnd.google-apps.spreadsheet": formats = [("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","xlsx"), ("text/csv","csv")]
         case "application/vnd.google-apps.presentation": formats = [("text/plain","txt")]
         default: break
         }
@@ -369,7 +369,7 @@ final class GoogleDriveStore: NSObject, ObservableObject, ASWebAuthenticationPre
                 try Task.checkCancellation()
                 guard connected, accountLabel == account, let http = response as? HTTPURLResponse else { throw DriveError.invalidResponse }
                 if http.statusCode == 401 && attempt == 0 { continue }
-                if ext == "md" && [400,403].contains(http.statusCode) { break }
+                if (ext == "md" || ext == "xlsx") && [400,403,406,413,415,422,500,503].contains(http.statusCode) { break }
                 guard http.statusCode == 200 else { throw DriveError.http(http.statusCode, nil) }
                 let record = try await cache.install(file, temporary: local, exportedExtension: ext)
                 return (record,false)
@@ -378,12 +378,15 @@ final class GoogleDriveStore: NSObject, ObservableObject, ASWebAuthenticationPre
         throw DriveError.invalidResponse
     }
 
-    private func readFile(_ id: String, offset: Int? = nil, limit: Int? = nil,
+    private func readFile(_ id: String, cache: DriveWorkspaceCache, offset: Int? = nil, limit: Int? = nil,
                           search: TextSearchOptions? = nil) async throws -> String {
         let file = try await metadata(id)
         guard file.isTextDocument else { throw DriveError.unsupported("请先用 drive_cache_to_workspace 同步文档，再按页读取。") }
-        let (item, _) = try await cachedFile(file)
-        let text = try await DriveWorkspaceCache.shared.text(item)
+        let (item, _) = try await cachedFile(file, cache: cache)
+        if item.relativePath.lowercased().hasSuffix(".xlsx") {
+            return item.summary(hit: true) + "\n请用 document_read 的 toc、read_sheet 或 search 读取多张工作表。"
+        }
+        let text = try await cache.text(item)
         return try await Task.detached(priority: .userInitiated) {
             if let search {
                 let hits = try LongTextReader(text).search(search)
@@ -394,7 +397,8 @@ final class GoogleDriveStore: NSObject, ObservableObject, ASWebAuthenticationPre
     }
 
     /// Runs one tool action and returns the text handed back to the model.
-    func perform(_ action: DriveAction) async throws -> String {
+    func perform(_ action: DriveAction, workspaceRoot: URL) async throws -> String {
+        let cache = DriveWorkspaceCache(workspaceRoot: workspaceRoot)
         switch action {
         case .search(let query, let limit):
             let url = try Self.url(Self.files, ["q": DriveAction.searchQuery(query), "pageSize": String(limit),
@@ -406,14 +410,14 @@ final class GoogleDriveStore: NSObject, ObservableObject, ASWebAuthenticationPre
             let text = DriveFormat.list(result.files, emptyMessage: "这个文件夹是空的。")
             return result.more ? text + "\n\n（文件夹里超过 \(result.files.count) 项，只列出了前 \(result.files.count) 项；要找具体文件请用 drive_search。）" : text
         case .read(let fileID):
-            return try await readFile(fileID)
+            return try await readFile(fileID, cache: cache)
         case .readPage(let fileID, let offset, let limit):
-            return try await readFile(fileID, offset: offset, limit: limit)
+            return try await readFile(fileID, cache: cache, offset: offset, limit: limit)
         case .grep(let fileID, let options):
-            return try await readFile(fileID, search: options)
+            return try await readFile(fileID, cache: cache, search: options)
         case .cache(let fileID, let refresh):
             let file = try await metadata(fileID)
-            let (item, hit) = try await cachedFile(file, force: refresh)
+            let (item, hit) = try await cachedFile(file, cache: cache, force: refresh)
             return item.summary(hit: hit)
         case .create(let name, let content, let folderID, let googleDoc):
             var info: [String: Any] = ["name": name,

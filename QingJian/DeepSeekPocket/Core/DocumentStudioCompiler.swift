@@ -867,15 +867,15 @@ enum DocumentStudioCompiler {
         let totalLength = attributed.length
         var pageRanges: [CFRange] = []
         var cursor = 0
-        while cursor < totalLength && pageRanges.count < 200 {
+        while cursor < totalLength && pageRanges.count < 2_000 {
             let frame = CTFramesetterCreateFrame(framesetter, CFRange(location: cursor, length: 0), contentPath, nil)
             let visible = CTFrameGetVisibleStringRange(frame)
             guard visible.length > 0 else { break }
             pageRanges.append(visible)
             cursor += visible.length
         }
-        guard !pageRanges.isEmpty else {
-            throw DocumentStudioError.encodingFailed("PDF 排版分页失败。")
+        guard cursor == totalLength, !pageRanges.isEmpty else {
+            throw DocumentStudioError.encodingFailed("PDF 未能排完全部正文（最多 2000 页），请拆分文档。")
         }
 
         // Pass 2: render pages into PDF data consumer

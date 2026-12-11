@@ -99,14 +99,22 @@ enum EpubBook {
 
     /// The book's title (if it has one) and its pages in reading order, as text.
     static func pages(from data: Data) throws -> (title: String?, pages: [Page]) {
-        let entries = try ZipArchive.entries(data)
-        func file(_ path: String) -> Data? {
+        let reader = try StreamZipReader(data: data)
+        return try pages(from: reader)
+    }
+
+    static func pages(from reader: StreamZipReader, requested: ClosedRange<Int>? = nil) throws -> (title: String?, pages: [Page]) {
+        var remaining = 96 * 1024 * 1024
+        func file(_ path: String) throws -> Data? {
             let clean = normalize(path)
-            guard let entry = entries[clean] ?? entries.first(where: { $0.key.lowercased() == clean.lowercased() })?.value else { return nil }
-            return try? ZipArchive.read(entry, from: data)
+            guard let entry = reader.entry(named: clean) ?? reader.entries.first(where: { $0.name.lowercased() == clean.lowercased() }) else { return nil }
+            guard entry.uncompressedSize <= UInt64(remaining) else { throw ImportFailure("EPUB 解压内容过大，请分章读取。") }
+            let bytes = try reader.readEntry(entry)
+            remaining -= bytes.count
+            return bytes
         }
-        guard let container = file("META-INF/container.xml"), let opfPath = firstMatch(#"full-path\s*=\s*"([^"]+)""#, in: text(container)),
-              let opfData = file(opfPath) else { throw ChatError.server("没找到这个 EPUB 的目录文件。") }
+        guard let container = try file("META-INF/container.xml"), let opfPath = firstMatch(#"full-path\s*=\s*"([^"]+)""#, in: text(container)),
+              let opfData = try file(opfPath) else { throw ChatError.server("没找到这个 EPUB 的目录文件。") }
         let opf = text(opfData)
         let base = (opfPath as NSString).deletingLastPathComponent
         var manifest: [String: String] = [:]
@@ -120,13 +128,20 @@ enum EpubBook {
         var order = matches(#"<(?:\w+:)?itemref\b[^>]*>"#, in: opf).compactMap { attribute("idref", in: $0) }.compactMap { manifest[$0] }
         if order.isEmpty { order = manifest.values.sorted() }
         var pages: [Page] = []
-        for href in order {
+        for (index, href) in order.enumerated() {
+            try Task.checkCancellation()
+            if let requested, !requested.contains(index + 1) {
+                pages.append(Page(title: nil, text: ""))
+                continue
+            }
             let path = base.isEmpty ? href : base + "/" + href
-            guard let page = file((path.removingPercentEncoding ?? path).components(separatedBy: "#")[0]) else { continue }
+            guard let page = try file((path.removingPercentEncoding ?? path).components(separatedBy: "#")[0]) else {
+                pages.append(Page(title: nil, text: "此章节的正文文件缺失。"))
+                continue
+            }
             let html = text(page)
             let body = plainText(fromHTML: html)
-            guard !body.isEmpty else { continue }
-            pages.append(Page(title: heading(in: html), text: body))
+            pages.append(Page(title: heading(in: html), text: body.isEmpty ? "此章节没有可提取的正文。" : body))
         }
         guard !pages.isEmpty else { throw ChatError.server("这个 EPUB 里没有读出文字，可能是图片版或加了版权保护。") }
         let title = firstMatch(#"<dc:title[^>]*>([^<]+)</dc:title>"#, in: opf).map(decodeEntities)

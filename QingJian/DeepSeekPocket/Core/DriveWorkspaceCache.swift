@@ -21,6 +21,9 @@ struct DriveCacheRecord: Codable, Equatable, Sendable {
             md5Checksum == file.md5Checksum && version == file.version
     }
     func summary(hit: Bool) -> String {
+        if mimeType == "application/vnd.google-apps.spreadsheet", relativePath.lowercased().hasSuffix(".csv") {
+            return "XLSX 导出失败，已降级为 CSV，仅包含首张工作表，其他工作表未同步。路径：\(relativePath)"
+        }
         let counts = characters.map { "共 \($0) 字、\(lines ?? 0) 行" } ?? "未统计字数与行数，请按页或条目读取"
         return "\(hit ? "命中本地缓存" : "已同步完整文件") \(relativePath)\n\(sizeBytes) 字节，\(counts)\n可用 workspace_manage、document_read、archive_read 或 sandbox_run_js(input_file: \"\(relativePath)\")。"
     }
@@ -79,6 +82,9 @@ actor DriveWorkspaceCache {
         let place = try location()
         var index = try records(at: place.index)
         let size = SermoFiles.size(of: temporary)
+        guard size <= 500 * 1024 * 1024 else { throw ImportFailure("文件超过缓存上限 500 MB。") }
+        if let space = try place.root.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity,
+           Int64(space) < size + 16 * 1024 * 1024 { throw ImportFailure("可用空间不足，未覆盖缓存。") }
         if exportedExtension == nil, let expected = file.size.flatMap(Int64.init), expected != size {
             throw ImportFailure("下载长度与云盘元数据不符，已保留原缓存。")
         }
@@ -91,7 +97,7 @@ actor DriveWorkspaceCache {
             target = path
         }
         var characters: Int?, lines: Int?
-        if file.isTextDocument, let text = try? WorkspaceReaderTools.readText(temporary, maxBytes: 64 * 1024 * 1024) {
+        if exportedExtension != "xlsx", file.isTextDocument, let text = try? WorkspaceReaderTools.readText(temporary, maxBytes: 64 * 1024 * 1024) {
             characters = text.count
             lines = text.isEmpty ? 0 : text.reduce(0) { $0 + ($1.isNewline ? 1 : 0) } + (text.last?.isNewline == true ? 0 : 1)
         }

@@ -39,6 +39,7 @@ struct GovernanceUndoEntry: Identifiable, Codable, Sendable {
     var sourceThreadID: UUID?
     var sourceProjectID: UUID?
     var change: Change
+    var expectedDigest: String?
 }
 
 private enum GovernanceFile {

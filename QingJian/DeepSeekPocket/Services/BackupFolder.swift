@@ -134,9 +134,9 @@ enum IncomingFile {
             }
         }
         // The system's own inbox copy (older "Open in" path) is ours to clear.
-        if copied, url.pathComponents.contains("Inbox"),
+        if copied,
            let documents = try? FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: false),
-           url.standardizedFileURL.path.hasPrefix(documents.standardizedFileURL.path) {
+           url.deletingLastPathComponent().standardizedFileURL == documents.appendingPathComponent("Inbox", isDirectory: true).standardizedFileURL {
             try? FileManager.default.removeItem(at: url)
         }
         return copied ? target : nil

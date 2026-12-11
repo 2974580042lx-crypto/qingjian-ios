@@ -155,7 +155,13 @@ struct DeliverableDetailSheet: View {
         }
     }
 
-    var body: some View { pickerContent.systemPickerHost(systemPickers) }
+    var body: some View {
+        if store.canAccessDeliverable(initialDeliverable) {
+            pickerContent.systemPickerHost(systemPickers)
+        } else {
+            Text("请在成果所属的项目或会话中打开。")
+        }
+    }
 
     @ViewBuilder private var pickerContent: some View {
         NavigationStack {

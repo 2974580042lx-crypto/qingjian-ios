@@ -48,6 +48,11 @@ enum FileAction: Sendable {
 
     init(_ call: ToolCall) throws {
         let args = try call.argumentObject()
+        for name in ["url", "referer"] {
+            if let raw = args[name] as? String, raw.utf8.count > 8192 {
+                throw ToolError.invalidArguments("\(name) 超过 8192 字节，请提供较短的有效网址。")
+            }
+        }
         switch call.name {
         case "file_download":
             guard let raw = Self.text(args["url"]), let url = URL(string: raw), WebText.isFetchable(url) else {
@@ -60,7 +65,7 @@ enum FileAction: Sendable {
                 throw ToolError.invalidArguments("url 不是有效的漫画链接。")
             }
             guard WebtoonSite.isWebtoon(url) else { throw ComicError.unsupported }
-            self = .comic(ComicOrder(url: url, from: Self.number(args["from"]), to: Self.number(args["to"]),
+            self = .comic(try ComicOrder(url: url, from: Self.number(args["from"]), to: Self.number(args["to"]),
                                      title: Self.text(args["title"])))
         case "files":
             let action = Self.text(args["action"])?.lowercased() ?? "list"
@@ -127,7 +132,7 @@ enum FileAction: Sendable {
     private static func text(_ value: Any?) -> String? {
         guard let raw = value as? String else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : String(trimmed.prefix(2_000))
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     private static func texts(_ value: Any?) -> [String]? {
@@ -138,11 +143,16 @@ enum FileAction: Sendable {
         return text(value).map { [$0] }
     }
 
-    private static func number(_ value: Any?) -> Int? {
-        if let int = value as? Int { return int }
-        if let double = value as? Double, double.isFinite { return Int(double) }
-        if let string = value as? String { return Int(string.trimmingCharacters(in: .whitespaces)) }
-        return nil
+    private static func number(_ value: Any?) throws -> Int? {
+        guard let value, !(value is NSNull) else { return nil }
+        let number: Int?
+        if let raw = value as? String { number = Int(raw.trimmingCharacters(in: .whitespaces)) }
+        else if let double = value as? Double { number = Int(exactly: double) }
+        else { number = nil }
+        guard let number, (1...1_000_000).contains(number) else {
+            throw ToolError.invalidArguments("漫画话数必须是 1 到 1000000 之间的整数。")
+        }
+        return number
     }
 }
 

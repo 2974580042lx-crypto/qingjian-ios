@@ -212,19 +212,14 @@ enum ToolLoop {
     /// to answer without tools, so a long chain still ends in a reply.
     static let maxRounds = 8
     /// Longest tool result handed back to the model, in characters.
-    static let resultCharacterLimit = 30_000
+    static let resultCharacterLimit = 32_000
 
-    // Reader pages carry offsets. Clipping their wrapper again loses characters between pages.
-    static func output(_ text: String, for name: String) -> String {
-        switch name {
-        case "drive_read", "drive_grep", "document_read", "workspace_manage": return text
-        default: return clipped(text)
-        }
-    }
+    static func output(_ text: String, for name: String) -> String { clipped(text) }
 
     static func clipped(_ text: String) -> String {
         guard text.count > resultCharacterLimit else { return text }
-        return String(text.prefix(resultCharacterLimit)) + "\n\n（内容过长，只返回了前 \(resultCharacterLimit) 个字符。）"
+        let length = resultCharacterLimit - 100
+        return String(text.prefix(length)) + "\n（内容过长，total_chars=\(text.count) next_offset=\(length)，请分页或缩小范围继续。）"
     }
 }
 

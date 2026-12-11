@@ -1,12 +1,21 @@
 import Foundation
 
 extension AppStore {
-    private func visibleSource(_ id: UUID) -> Bool {
-        threads.contains { $0.id == id && !isHidden($0) && $0.keepsOutOfMemory != true }
+    func visibleMemory(_ item: ProjectMemoryItem, in target: UUID?) -> Bool {
+        if let target, isLocked(target) { return false }
+        guard let id = item.sourceThreadID else { return true }
+        return visibleSource(id, target: target)
+    }
+
+    func visibleSource(_ id: UUID, target: UUID? = nil) -> Bool {
+        guard let source = threads.first(where: { $0.id == id }), !isHidden(source), source.keepsOutOfMemory != true else { return false }
+        guard let id = source.projectID else { return true }
+        guard let project = project(id) else { return false }
+        return !project.isLocked || id == target
     }
 
     func globalMemoryBlock(now: Date) -> String? {
-        globalMemoryStore.activePromptBlock(now: now, visible: visibleSource)
+        globalMemoryStore.activePromptBlock(now: now, visible: { self.visibleSource($0) })
     }
 
     private func captureGovernanceSnapshot(_ action: String, origin: ChatThread, change: GovernanceUndoEntry.Change) throws {
@@ -14,6 +23,38 @@ extension AppStore {
         try governanceUndoStore.push(GovernanceUndoEntry(action: action, sourceThreadID: origin.id,
             sourceProjectID: origin.projectID, change: change))
         governanceUndoCount = governanceUndoStore.entries.count
+    }
+
+    // Compare just the fields an undo would overwrite, leaving later edits intact.
+    private func undoDigest(_ entry: GovernanceUndoEntry) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        func hash<T: Encodable>(_ value: T) throws -> String { StudyCoding.hash(try encoder.encode(value)) }
+        switch entry.change {
+        case .settings: return try hash(settings)
+        case .appearance(let previous):
+            var current: [String: Data] = [:]
+            for key in previous.keys {
+                current[key] = try UserDefaults.standard.object(forKey: key).map {
+                    try PropertyListSerialization.data(fromPropertyList: $0, format: .binary, options: 0)
+                } ?? Data()
+            }
+            return try hash(current)
+        case .preset(let id, _): return try hash(systemPromptPresets.first { $0.id == id })
+        case .manual(let id, _): return try hash(operationManual.chapters.first { $0.id == id })
+        case .project(let id, let before):
+            guard let current = project(id) else { throw ImportFailure("项目已不存在。") }
+            if before == nil { return try hash(current) }
+            switch entry.action {
+            case "upsert_skill", "delete_skill": return try hash(current.skills)
+            case "upsert_memory", "delete_memory":
+                return try hash(GlobalMemoryPayload(items: current.currentMemoryItems, log: current.memoryLog ?? []))
+            default: return try hash([current.name, current.instructions, String(describing: current.isPinned)])
+            }
+        case .global: return try hash(globalMemoryStore.payload)
+        case .metadata(let meta): return try hash(threads.first { $0.id == meta.id }.map(ThreadGovernanceMeta.init))
+        case .deleted(let chat, _): return try hash(threads.contains { $0.id == chat.id })
+        }
     }
 
     private func changeGovernance(_ action: String, origin: ChatThread, _ change: GovernanceUndoEntry.Change,
@@ -25,6 +66,15 @@ extension AppStore {
             try governanceUndoStore.replace(previous)
             governanceUndoCount = previous.count
             throw error
+        }
+        var entries = governanceUndoStore.entries
+        if let last = entries.last {
+            do {
+                entries[entries.count - 1].expectedDigest = try undoDigest(last)
+                try governanceUndoStore.replace(entries)
+            } catch {
+                noticeMessage = "修改已保存，但撤回校验未能保存。为保护后续编辑，此次修改不能自动撤回。"
+            }
         }
     }
 
@@ -49,6 +99,10 @@ extension AppStore {
     func undoLastGovernanceChange() -> Bool {
         guard canPersist, !isPreview, let entry = governanceUndoStore.entries.last, canUndo(entry) else {
             errorMessage = "暂无可撤回的修改，或相关项目尚未解锁。"
+            return false
+        }
+        guard let expected = entry.expectedDigest, (try? undoDigest(entry)) == expected else {
+            errorMessage = "相关内容后来改过或缺少校验记录，已保留当前内容。"
             return false
         }
         let oldThreads = threads, oldSettings = settings, oldProjects = projects, oldPresets = systemPromptPresets
@@ -156,13 +210,13 @@ extension AppStore {
             let effort = provider == .chatGPT ? cfg.selectedSubscriptionEffort.rawValue :
                 (provider == .compatible ? compatible.configuration.resolvedReasoningEffort().rawValue : cfg.effort.rawValue)
             let info = Bundle.main.infoDictionary ?? [:]
-            let files = (try? FileManager.default.contentsOfDirectory(atPath: SermoFiles.root().path).count) ?? 0
+            let files = (try? FileManager.default.contentsOfDirectory(atPath: workspaceRoot(for: origin.projectID).path).count) ?? 0
             return clean("""
             Sermo \(info["CFBundleShortVersionString"] ?? "?") (\(info["CFBundleVersion"] ?? "?"))
             服务 \(provider.rawValue) 模型 \(model) 推理 \(effort) 上下文 \(origin.messages.last?.modelInputWindow ?? 0)
             云端后台 \(BackgroundExecutionSettings.cloudBackgroundEnabled) 常亮 \(BackgroundExecutionSettings.keepAwakeEnabled)
             工作区根目录 \(files) 项，当前项目记忆 \(project(origin.projectID)?.currentMemoryItems.count ?? 0) 条
-            全局记忆 \(globalMemoryStore.payload.items.filter { $0.sourceThreadID.map(visibleSource) ?? true }.count) 条
+            全局记忆 \(globalMemoryStore.payload.items.filter { $0.sourceThreadID.map { visibleSource($0) } ?? true }.count) 条
             \(String((lastConnectionDiagnostic ?? "暂无连接诊断").prefix(2000)))
             """)
         }
@@ -250,7 +304,7 @@ extension AppStore {
         }
 
         if call.name == "sermo_chats" {
-            let chats = threads.filter { !isHidden($0) && $0.keepsOutOfMemory != true }
+            let chats = threads.filter { visibleSource($0.id, target: origin.projectID) }
             if action == "list_recent" || action == "search_chats" {
                 let query = action == "search_chats" ? try required("query") : ""
                 let found = chats.sorted { $0.updatedAt > $1.updatedAt }.lazy.filter { chat in
@@ -262,7 +316,13 @@ extension AppStore {
                   let i = threads.firstIndex(where: { $0.id == target }) else { throw invalid }
             if action == "read_chat" {
                 let offset = max(0, args["offset"] as? Int ?? 0)
-                return clean(chat.messages.dropFirst(offset).prefix(20).map { "\($0.role.rawValue) \(String($0.content.prefix(1800)))" }.joined(separator: "\n"))
+                if !field("message_id").isEmpty {
+                    guard let mid = UUID(uuidString: field("message_id")), let message = chat.messages.first(where: { $0.id == mid }) else { throw invalid }
+                    return ReaderPage.slice(clean(message.content), offset: offset, limit: min(24_000, args["limit"] as? Int ?? 24_000))
+                }
+                let messages = chat.messages.dropFirst(offset).prefix(12)
+                let summary = messages.map { "\($0.role.rawValue) message_id=\($0.id) total_chars=\($0.content.count)\n\(String($0.content.prefix(1800)))" }
+                return clean(summary.joined(separator: "\n") + "\n继续列消息 offset=\(min(offset, chat.messages.count) + messages.count)，用 message_id 和字符 offset 读取全文。")
             }
             let old = threads
             if action == "update_chat" {
@@ -309,15 +369,18 @@ extension AppStore {
             guard ["global", "project"].contains(field("scope")), origin.keepsOutOfMemory != true else { throw invalid }
             let items = global ? globalMemoryStore.payload.items : target?.currentMemoryItems ?? []
             let log = global ? globalMemoryStore.payload.log : target?.memoryLog ?? []
-            let visible = items.filter { $0.sourceThreadID.map(visibleSource) ?? true }
+            let destination = target?.id
+            guard visibleSource(threadID, target: destination),
+                  target?.isLocked != true || origin.projectID == destination else { throw invalid }
+            let visible = items.filter { visibleMemory($0, in: destination) }
             if action == "list_memory" {
                 return clean(visible.map { "\($0.id) \($0.text)" }.joined(separator: "\n"))
             }
             if action == "trace_memory" {
                 guard let id else { throw invalid }
                 let history = log.filter { change in
-                    (change.before?.id == id || change.after?.id == id) && (change.threadID.map(visibleSource) ?? true) &&
-                    (change.before?.sourceThreadID.map(visibleSource) ?? true) && (change.after?.sourceThreadID.map(visibleSource) ?? true)
+                    (change.before?.id == id || change.after?.id == id) && (change.threadID.map { visibleSource($0, target: destination) } ?? true) &&
+                    (change.before?.sourceThreadID.map { visibleSource($0, target: destination) } ?? true) && (change.after?.sourceThreadID.map { visibleSource($0, target: destination) } ?? true)
                 }
                 return clean(history.map { change in
                     let item = change.after ?? change.before

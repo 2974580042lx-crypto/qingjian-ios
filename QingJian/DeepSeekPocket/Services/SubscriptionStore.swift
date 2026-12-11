@@ -63,7 +63,7 @@ final class SubscriptionStore: NSObject, ObservableObject, ASWebAuthenticationPr
     private let preview = ProcessInfo.processInfo.arguments.contains("--ui-preview")
     // Some models refuse a thinking summary; after one refusal we stop asking for it.
     private var summaryRefused = false
-    private var backgroundRefused = false
+    private var backgroundRefused = Set<String>()
     func title(for slug: String) -> String { models.first(where: { $0.slug == slug })?.displayName ?? slug }
     func availableEfforts(for slug: String) -> [SubscriptionEffort] {
         models.first(where: { $0.slug == slug })?.availableEfforts ?? ([.automatic] + SubscriptionEffort.defaultCodexTiers)
@@ -276,68 +276,33 @@ final class SubscriptionStore: NSObject, ObservableObject, ASWebAuthenticationPr
         let access = try await validAccessToken()
         try Task.checkCancellation()
         guard models.contains(where: { $0.slug == model }) else { throw SubscriptionError.modelUnavailable }
-        let asksSummary = summary && !summaryRefused
-        let asksBackground = cloudBackground && !backgroundRefused
+        let capability = accountLabel + "|" + model
+        var asksSummary = summary && !summaryRefused
+        var asksBackground = cloudBackground && !backgroundRefused.contains(capability)
+        var token = access
+        var refreshed = false
         let received = ReceivedFlag()
         do {
-            try await api.stream(
-                SubscriptionRequest(request: request, model: model, effort: effort, summary: asksSummary,
-                                    nativeWebSearch: nativeWebSearch, nativeImageGeneration: nativeImageGeneration,
-                                    cloudBackground: asksBackground),
-                accessToken: access,
-                onProgress: onProgress
-            ) { event in received.value = true; onEvent(event) }
-        } catch SubscriptionError.service(_, 401) where !received.value {
-            // Issue #13: Force-refresh short-lived access token once before invalidating login state.
-            do {
-                let refreshedAccess = try await validAccessToken(forceRefresh: true)
-                try await api.stream(
-                    SubscriptionRequest(request: request, model: model, effort: effort, summary: asksSummary,
-                                        nativeWebSearch: nativeWebSearch, nativeImageGeneration: nativeImageGeneration,
-                                        cloudBackground: asksBackground),
-                    accessToken: refreshedAccess,
-                    onProgress: onProgress,
-                    onEvent: onEvent
-                )
-            } catch let retryError {
-                observe(retryError)
-                throw friendlyBuiltInError(retryError, nativeWebSearch: nativeWebSearch, nativeImageGeneration: nativeImageGeneration, effort: effort)
-            }
-        } catch SubscriptionError.service(_, 400) where (asksBackground || asksSummary) && !received.value {
-            let nextSummary: Bool
-            let nextBackground: Bool
-            if asksBackground {
-                backgroundRefused = true
-                nextSummary = asksSummary
-                nextBackground = false
-            } else {
-                summaryRefused = true
-                nextSummary = false
-                nextBackground = asksBackground
-            }
-            do {
-                try await api.stream(
-                    SubscriptionRequest(request: request, model: model, effort: effort, summary: nextSummary,
-                                        nativeWebSearch: nativeWebSearch, nativeImageGeneration: nativeImageGeneration,
-                                        cloudBackground: nextBackground),
-                    accessToken: access, onProgress: onProgress, onEvent: onEvent
-                )
-            } catch SubscriptionError.service(_, 400) where nextSummary && !received.value {
-                summaryRefused = true
+            while true {
+                try Task.checkCancellation()
                 do {
                     try await api.stream(
-                        SubscriptionRequest(request: request, model: model, effort: effort, summary: false,
+                        SubscriptionRequest(request: request, model: model, effort: effort, summary: asksSummary,
                                             nativeWebSearch: nativeWebSearch, nativeImageGeneration: nativeImageGeneration,
-                                            cloudBackground: false),
-                        accessToken: access, onProgress: onProgress, onEvent: onEvent
-                    )
-                } catch let retryError {
-                    observe(retryError)
-                    throw friendlyBuiltInError(retryError, nativeWebSearch: nativeWebSearch, nativeImageGeneration: nativeImageGeneration, effort: effort)
+                                            cloudBackground: asksBackground),
+                        accessToken: token, onProgress: onProgress
+                    ) { event in received.value = true; onEvent(event) }
+                    return
+                } catch SubscriptionError.service(_, 401) where !received.value && !refreshed {
+                    refreshed = true
+                    token = try await validAccessToken(forceRefresh: true)
+                } catch SubscriptionError.service(let code, 400) where !received.value && asksBackground && BackgroundExecutionSettings.refusesStorage(code) {
+                    backgroundRefused.insert(capability)
+                    asksBackground = false
+                } catch SubscriptionError.service(let code, 400) where !received.value && asksSummary && code.contains("summary") {
+                    summaryRefused = true
+                    asksSummary = false
                 }
-            } catch let retryError {
-                observe(retryError)
-                throw friendlyBuiltInError(retryError, nativeWebSearch: nativeWebSearch, nativeImageGeneration: nativeImageGeneration, effort: effort)
             }
         } catch {
             observe(error)

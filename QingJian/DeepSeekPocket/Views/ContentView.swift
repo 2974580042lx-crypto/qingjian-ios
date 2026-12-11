@@ -1788,9 +1788,9 @@ struct ChatScreen: View {
                 }
                 fileImportProgress = "正在读取 \(index + 1)/\(urls.count)：\(url.lastPathComponent)"
                 do {
-                    let imported = try await DocumentTextImporter.load(url, apiKey: store.apiKey)
+                    let imported = try await DocumentTextImporter.load(url, apiKey: store.apiKey, workspaceRoot: store.workspaceRoot(for: current.projectID))
                     try Task.checkCancellation()
-                    guard let target = store.threads.first(where: { $0.id == origin }), !store.isHidden(target) else {
+                    guard let target = store.threads.first(where: { $0.id == origin }), target.projectID == current.projectID, !store.isHidden(target) else {
                         details.append("原对话已删除或上锁，文件没有加入其他对话。")
                         break
                     }
@@ -1866,7 +1866,7 @@ struct ChatScreen: View {
                     }
                     return try ImageStore.prepared(raw)
                 }.value
-                guard let target = store.threads.first(where: { $0.id == origin }), !store.isHidden(target) else { return }
+                guard let target = store.threads.first(where: { $0.id == origin }), target.projectID == current.projectID, !store.isHidden(target) else { return }
                 guard (imagesByThread[origin]?.count ?? 0) < 4 else {
                     attachmentReport = "待发送区已满 4 张图片。"
                     return
@@ -2896,7 +2896,7 @@ struct MessageView: View, Equatable {
 
     private var canContinue: Bool {
         isLast && !isGenerating && message.role == .assistant && continueAnswer != nil &&
-            (message.state == .stopped || (message.state == .failed && !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+            message.canResume
     }
     @State private var selecting = false
     @State private var showSourcesSheet = false
@@ -3229,7 +3229,12 @@ struct MessageView: View, Equatable {
                 // Stable slices keep long replies readable without reparsing their entire history.
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(streamChunks.indices, id: \.self) { index in
-                        StreamingTextSlice(text: streamChunks[index]).equatable()
+                        if index < streamChunks.count - 1 {
+                            MarkdownAnswer(content: streamChunks[index], expandsWidth: true,
+                                inkKey: nil, writing: false).equatable()
+                        } else {
+                            StreamingTextSlice(text: streamChunks[index]).equatable()
+                        }
                     }
                 }
                 .transaction { $0.animation = nil }

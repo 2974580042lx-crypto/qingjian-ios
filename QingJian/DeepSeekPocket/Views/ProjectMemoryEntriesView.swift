@@ -13,11 +13,15 @@ struct ProjectMemoryEntriesView: View {
     @State private var readyToHighlight = false
 
     private var project: ChatProject? { store.project(projectID) }
-    private var items: [ProjectMemoryItem] { project?.currentMemoryItems ?? [] }
+    private var items: [ProjectMemoryItem] { project?.currentMemoryItems.filter { store.visibleMemory($0, in: projectID) } ?? [] }
 
     /// The latest few updates, newest first: when, what kind of change, how many.
     private var recentBatches: [MemoryBatchSummary] {
-        let log = project?.memoryLog ?? []
+        let log = (project?.memoryLog ?? []).filter { change in
+            (change.threadID.map { store.visibleSource($0, target: projectID) } ?? true)
+                && (change.before.map { store.visibleMemory($0, in: projectID) } ?? true)
+                && (change.after.map { store.visibleMemory($0, in: projectID) } ?? true)
+        }
         var order: [UUID] = []
         var grouped: [UUID: [ProjectMemoryChange]] = [:]
         for change in log.reversed() {
@@ -254,7 +258,7 @@ struct ProjectMemoryItemEditor: View {
                     }
                 }
                 .claudeCardRow()
-                if let item, let quote = item.sourceQuote, !quote.isEmpty {
+                if let item, store.visibleMemory(item, in: projectID), let quote = item.sourceQuote, !quote.isEmpty {
                     Section("你当时说的") {
                         Text(quote).font(TypeScale.note).foregroundStyle(Ink.ink2)
                     }

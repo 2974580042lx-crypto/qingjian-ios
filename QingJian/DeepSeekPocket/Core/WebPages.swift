@@ -251,7 +251,7 @@ enum WebFetchProtocol {
 }
 
 final class WebPageReader: Sendable {
-    private static let byteLimit = 2_000_000
+    private static let byteLimit = 16_000_000
     let githubToken: String?
     let apiKey: String?
 
@@ -306,7 +306,7 @@ final class WebPageReader: Sendable {
         data.reserveCapacity(min(65536, Self.byteLimit))
         for try await byte in bytes {
             data.append(byte)
-            if data.count >= Self.byteLimit { break }
+            if data.count > Self.byteLimit { throw ImportFailure("网页超过 16 MB，请下载原文件后读取。") }
         }
         let raw = WebText.decode(data, contentType: type)
         let text = type.contains("html") ? WebText.extract(html: raw, limit: limit) : String(raw.prefix(limit))
@@ -340,7 +340,8 @@ final class WebPageReader: Sendable {
         }
         guard let (data, resp) = try? await session.data(for: req),
               let http = resp as? HTTPURLResponse else { return nil }
-        return (http.statusCode, Data(data.prefix(Self.byteLimit)))
+        guard data.count <= Self.byteLimit else { return nil }
+        return (http.statusCode, data)
     }
 
     private func readGitHub(_ gh: WebText.GitHubTarget, limit: Int, session: URLSession) async -> String? {
@@ -503,13 +504,13 @@ enum WebTools {
     static let specs: [ToolSpec] = [
         ToolSpec(name: "web_search", description: "联网搜索。返回搜索总结、来源链接，以及排名靠前网页的正文节选。只在问题需要最新或你不确定的信息时使用。",
                  parameters: ToolSpec.object([("query", "string", "搜索词，具体一些")], required: ["query"])),
-        ToolSpec(name: "web_read", description: "打开一个网页，读取它的正文（最多约 1 万字）。用于读用户给的链接，或搜索结果里需要细看的页面。",
-                 parameters: ToolSpec.object([("url", "string", "网页地址，http 或 https")], required: ["url"])),
+        ToolSpec(name: "web_read", description: "打开一个网页，读取它的正文（可分页或保存全文）。用于读用户给的链接，或搜索结果里需要细看的页面。",
+                 parameters: ToolSpec.object([("url", "string", "网页地址，http 或 https")] + ReaderPage.parameters, required: ["url"])),
     ]
 
     static let readOnlySpecs: [ToolSpec] = [
-        ToolSpec(name: "web_read", description: "打开一个网页，读取它的正文（最多约 1 万字）。用于读用户直接给出的具体链接或 GitHub 网页。",
-                 parameters: ToolSpec.object([("url", "string", "网页地址，http 或 https")], required: ["url"])),
+        ToolSpec(name: "web_read", description: "打开一个网页，读取它的正文（可分页或保存全文）。用于读用户直接给出的具体链接或 GitHub 网页。",
+                 parameters: ToolSpec.object([("url", "string", "网页地址，http 或 https")] + ReaderPage.parameters, required: ["url"])),
     ]
 
     static let nativeOpenAISystemNote = """

@@ -10,6 +10,7 @@ struct SettingsView: View {
     @EnvironmentObject private var profile: ProfileStore
     @Environment(\.dismiss) private var dismiss
     @AppStorage(BackgroundExecutionSettings.cloudBackgroundKey) private var cloudBackground = true
+    @AppStorage(BackgroundExecutionSettings.customCloudKey) private var customCloud = false
     @AppStorage(BackgroundExecutionSettings.keepAwakeKey) private var keepAwake = false
     @State private var draftSettings = AppSettings()
     @State private var draftKey = ""
@@ -308,6 +309,13 @@ struct SettingsView: View {
         page("聊天与指令", saves: true) {
                     Section {
                         Toggle("云端后台托管（OpenAI / ChatGPT 订阅）", isOn: $cloudBackground)
+                        if cloudBackground {
+                            Toggle("允许自定义 Responses 端点在云端存储任务", isOn: $customCloud)
+                        }
+                        if let pending = PendingBackgroundResponseStore.load() {
+                            Text("待同步的云端任务 · " + pending.createdAt.formatted())
+                            Button("取消云端任务并移除恢复记录", role: .destructive) { store.abandonPendingResponse() }
+                        }
                         Toggle("生成回答时保持屏幕常亮（适合 DeepSeek 长文）", isOn: $keepAwake)
                             .onChange(of: keepAwake) { _, _ in store.refreshIdleTimerLock() }
                     } header: { Text("后台不断线与长任务") } footer: {

@@ -179,16 +179,10 @@ extension AppStore {
     /// that match it.
     func memoryParts(for thread: ChatThread, project: ChatProject, query: String,
                      now: Date = Date()) -> (block: String?, note: String?, renewed: Bool) {
-        let items = project.currentMemoryItems
+        // A persisted snapshot has no provenance. Always reselect from visible entries.
+        let items = project.currentMemoryItems.filter { visibleMemory($0, in: project.id) }
         let pick = ProjectMemoryBook.select(items, query: query, now: now)
-        let edited = project.memoryUserEditedAt ?? .distantPast
-        if let snapshot = thread.memorySnapshot, let at = thread.memorySnapshotAt,
-           now.timeIntervalSince(at) < 6 * 3600, edited < at,
-           !items.contains(where: { item in item.expiresAt.map { $0 > at && $0 <= now } ?? false }) {
-            let extra = pick.relevant.filter { !snapshot.contains($0.text) }
-            return (snapshot.isEmpty ? nil : snapshot, ProjectMemoryBook.relevantNote(extra), false)
-        }
-        return (ProjectMemoryBook.alwaysBlock(pick.always), ProjectMemoryBook.relevantNote(pick.relevant), true)
+        return (ProjectMemoryBook.alwaysBlock(pick.always), ProjectMemoryBook.relevantNote(pick.relevant), false)
     }
 
     /// Splits an older project's memory text into entries before it is shown or edited.

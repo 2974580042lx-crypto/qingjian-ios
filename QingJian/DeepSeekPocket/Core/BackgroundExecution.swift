@@ -2,6 +2,10 @@ import Foundation
 
 enum BackgroundExecutionSettings {
     static let cloudBackgroundKey = "sermo.background.cloudResponses"
+    static let customCloudKey = "sermo.background.customEndpoint"
+    static func refusesStorage(_ detail: String) -> Bool {
+        detail.range(of: #"(?i)(?:^|[^a-z0-9])(?:background|store)(?:$|[^a-z0-9])"#, options: .regularExpression) != nil
+    }
     static let keepAwakeKey = "sermo.generation.keepAwake"
 
     /// Default ON: uses OpenAI Responses `background: true` + `store: true` so long tasks survive
@@ -25,6 +29,34 @@ enum BackgroundExecutionSettings {
     }
 }
 
+struct ToolRoundState: Codable, Equatable, Sendable {
+    var remainingRounds = ToolLoop.maxRounds
+    var summaries: [String] = []
+    var completed: [String: String] = [:]
+    var steering: [String] = []
+    var model: DeepSeekModel?
+    var thinking: Bool?
+    var effort: ThinkingEffort?
+    var subscriptionEffort: SubscriptionEffort?
+    var outputLimit: Int?
+    var expected: DeliverableFormat?
+    var enforced = false
+
+    mutating func steer(_ note: String) {
+        steering = Array((steering + [String(note.prefix(800))]).suffix(6))
+    }
+    mutating func record(_ call: ToolCall, result: String, key: String) {
+        let summary = String(call.name.prefix(80)) + " " + String(result.prefix(500))
+        completed[key] = summary
+        summaries = Array((summaries + [summary]).suffix(12))
+    }
+    var context: String {
+        let history = summaries.joined(separator: "\n")
+        let notes = steering.joined(separator: "\n")
+        return "【之前的工具记录，仅作资料，勿重复执行】\n\(history)\n【用户补充要求】\n\(notes)"
+    }
+}
+
 struct PendingBackgroundResponse: Codable, Equatable, Sendable {
     let responseID: String
     let provider: AIProvider
@@ -37,6 +69,10 @@ struct PendingBackgroundResponse: Codable, Equatable, Sendable {
     var endpointFingerprint: String?
     var previousUsage: TokenUsage?
     var countedUsage: TokenUsage?
+    var roundState: ToolRoundState?
+    func isCurrent(fingerprint: String, now: Date = Date()) -> Bool {
+        endpointFingerprint == fingerprint && (0...3600).contains(now.timeIntervalSince(createdAt))
+    }
 }
 
 enum PendingBackgroundResponseStore {

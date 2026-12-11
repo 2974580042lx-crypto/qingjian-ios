@@ -141,7 +141,7 @@ final class CompatibleEndpointStore: ObservableObject {
             reasoningEffort: configuration.resolvedReasoningEffort(),
             maxOutputTokens: configuration.resolvedMaxOutputTokens(),
             preset: configuration.activePreset,
-            cloudBackground: cloudBackground
+            cloudBackground: cloudBackground && (url.host?.lowercased() == "api.openai.com" || UserDefaults.standard.bool(forKey: BackgroundExecutionSettings.customCloudKey))
         ).stream(request, onProgress: onProgress, onEvent: onEvent)
         status = "在线"
         issue = nil

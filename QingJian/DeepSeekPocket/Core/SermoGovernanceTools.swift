@@ -22,7 +22,7 @@ enum SermoGovernanceTools {
             ], required: ["action"])),
             ToolSpec(name: "sermo_chats", description: "管理可访问会话。删除仅限用户明确指定的非当前会话。", parameters: ToolSpec.object([
                 ("action","string","list_recent/search_chats/read_chat/update_chat/delete_chat"), ("thread_id","string","会话 UUID"),
-                ("query","string","关键词"), ("title","string","标题"), ("pinned","boolean","置顶"), ("offset","integer","跳过消息数")
+                ("query","string","关键词"), ("title","string","标题"), ("pinned","boolean","置顶"), ("offset","integer","跳过消息数，指定 message_id 时跳过字符数"), ("message_id","string","指定消息 UUID 读取全文"), ("limit","integer","每次最多 24000 字")
             ], required: ["action"]))
         ]
     }
@@ -38,6 +38,7 @@ enum SermoGovernanceTools {
             #"(?i)\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[a-z0-9._-]{8,}"#,
             #"(?i)\bBearer\s+[^\s,"]+"#,
             #"(?i)\b(?:authorization|api[_ -]?key|[a-z_]*token|secret|password|cookie|密钥|密码)["']?\s*[:=：]\s*["']?[^,\n\r}]+"#,
+            #"\b(?:ya29\.|1//)[a-zA-Z0-9._-]{8,}"#,
             #"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"#
         ]
         return patterns.reduce(text) { $0.replacingOccurrences(of: $1, with: "[已隐去]", options: .regularExpression) }

@@ -160,6 +160,11 @@ enum SubscriptionError: LocalizedError, Equatable {
         let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         let error = root?["error"] as? [String: Any]
         let code = (error?["code"] as? String) ?? (error?["type"] as? String) ?? (root?["error"] as? String) ?? "unknown"
+        if status == 400 {
+            let detail = [code, error?["param"] as? String, error?["message"] as? String, root?["message"] as? String].compactMap { $0 }.joined(separator: " ")
+            if BackgroundExecutionSettings.refusesStorage(detail) { return .service("background_unsupported", status) }
+            if detail.lowercased().contains("summary") { return .service("summary_unsupported", status) }
+        }
         return .service(code, status)
     }
 }

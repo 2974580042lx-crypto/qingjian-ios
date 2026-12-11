@@ -478,6 +478,7 @@ struct ProjectWorkspaceSheet: View {
             importing = true
             importFeedback = FileImportFeedback()
             importTask = Task { @MainActor in
+                defer { for url in urls { IncomingFile.cleanupTempCopy(url) } }
                 var okCount = 0
                 var messages: [String] = []
                 defer {

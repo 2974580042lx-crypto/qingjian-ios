@@ -39,6 +39,7 @@ struct UnifiedBackupPayload: Codable, Sendable {
     var operationManual: OperationManualBook? = nil
     var localProfile: BackupUserProfile? = nil
     var deliverablesManifest: [String: Data]? = nil
+    var globalMemory: GlobalMemoryPayload? = nil
 
     var isComplete: Bool { omittedImages?.isEmpty != false }
 }
@@ -158,6 +159,8 @@ enum UnifiedBackupCodec {
         "sermo.web.channel.deepSeek",
         "sermo.web.channel.colab",
         "sermo.web.channel.compatible",
+        BackgroundExecutionSettings.cloudBackgroundKey, BackgroundExecutionSettings.keepAwakeKey,
+        SermoGovernance.enabledKey,
         // Chat, speech & manual preferences
         "qingjian.newChat.projectID",
         "qingjian.speech.auto",
@@ -219,6 +222,7 @@ enum UnifiedBackupCodec {
         operationManual: OperationManualBook? = nil,
         localProfile: BackupUserProfile? = nil,
         deliverablesManifest: [String: Data]? = nil,
+        globalMemory: GlobalMemoryPayload? = nil,
         imageBudgetBytes: Int = maximumImageBudgetBytes,
         imageSize: (String) throws -> Int,
         imageLoader: (String) throws -> Data
@@ -263,7 +267,8 @@ enum UnifiedBackupCodec {
             preferences: preferences,
             operationManual: operationManual,
             localProfile: localProfile,
-            deliverablesManifest: deliverablesManifest
+            deliverablesManifest: deliverablesManifest,
+            globalMemory: globalMemory
         )
     }
 
@@ -281,6 +286,7 @@ enum UnifiedBackupCodec {
             var manual: OperationManualBook?
             var profile: BackupUserProfile?
             var deliverables: [String: Data]?
+            var globalMemory: GlobalMemoryPayload?
         }
         let canonical = Canonical(
             settings: payload.snapshot.settings,
@@ -294,7 +300,8 @@ enum UnifiedBackupCodec {
             preferences: payload.preferences,
             manual: payload.operationManual,
             profile: payload.localProfile,
-            deliverables: payload.deliverablesManifest
+            deliverables: payload.deliverablesManifest,
+            globalMemory: payload.globalMemory
         )
         return StudyCoding.hash(try StudyCoding.encode(canonical))
     }
