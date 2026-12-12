@@ -272,7 +272,9 @@ enum DocumentTextImporter {
     static let maximumZipBytes = ZipProjectExtractor.maximumZipBytes
     static let maximumPDFPages = 1000
     static let maximumLibraryPDFPages = 3000
-    static var allowedContentTypes: [UTType] { [.item, .content, .data] }
+    // The importer reads regular files, including arbitrary binary files.
+    // public.item would also admit directories and document packages.
+    static var allowedContentTypes: [UTType] { [.data] }
 
     private static let developerAndTextExtensions: Set<String> = [
         "txt", "text", "md", "markdown", "csv", "tsv", "log", "ips", "crash",

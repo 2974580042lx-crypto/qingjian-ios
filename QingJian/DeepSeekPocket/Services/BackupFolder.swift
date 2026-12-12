@@ -109,6 +109,26 @@ enum BackupFolder {
 // the app's own folder is shown in Files. Importers delete what they are handed once read,
 // so they get a private copy and the original is never touched.
 enum IncomingFile {
+    /// Only for local import-mode copies delivered by UIDocumentPicker. Keep
+    /// the provider/coordinator path below off the main thread for originals.
+    static func stagePickerCopy(of url: URL) throws -> URL {
+        let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard info.isRegularFile == true, info.isSymbolicLink != true else {
+            throw ImportFailure("请选择普通文件。文件夹或文稿包请先压缩成 ZIP。")
+        }
+        let manager = FileManager.default
+        let folder = manager.temporaryDirectory.appendingPathComponent("Incoming-" + UUID().uuidString, isDirectory: true)
+        let target = folder.appendingPathComponent(url.lastPathComponent)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+        do {
+            try manager.copyItem(at: url, to: target)
+            return target
+        } catch {
+            try? manager.removeItem(at: folder)
+            throw error
+        }
+    }
+
     static func privateCopy(of url: URL) -> URL? {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }

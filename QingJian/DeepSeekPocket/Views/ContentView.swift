@@ -686,6 +686,9 @@ struct ChatScreen: View {
         hasher.combine(store.unifiedRestorePreview?.id)
         hasher.combine(store.errorMessage)
         hasher.combine(attachmentReport)
+        hasher.combine(choosingFiles)
+        hasher.combine(fileImportThreadID)
+        hasher.combine(fileImportProgress)
         hasher.combine(store.noticeMessage)
         hasher.combine(store.composerNotice?.id)
         hasher.combine(pendingImages.count)
@@ -1177,7 +1180,10 @@ struct ChatScreen: View {
                     guard showAddToChatSheet, afterAttachmentDismissal == nil else { return }
                     afterAttachmentDismissal = {
                         guard store.activeThreadID == activeID, let thread = store.activeThread,
-                              !store.isHidden(thread) else { return }
+                              !store.isHidden(thread) else {
+                            attachmentReport = "原对话已切换、删除或上锁，请返回原对话重试。"
+                            return
+                        }
                         action()
                     }
                     showAddToChatSheet = false
@@ -1731,9 +1737,17 @@ struct ChatScreen: View {
     }
 
     private func chooseDocuments() {
-        guard !attachmentBusy, store.canPersist, let thread = store.activeThread, !store.isHidden(thread) else { return }
+        guard !attachmentBusy else {
+            attachmentReport = "还有附件正在处理，请稍后再添加文件。"
+            return
+        }
+        guard store.canPersist, let thread = store.activeThread, !store.isHidden(thread) else {
+            attachmentReport = "当前对话无法保存或已上锁，请恢复后重试。"
+            return
+        }
         let origin = thread.id
         focusComposer(false)
+        attachmentReport = nil
         choosingFiles = true
         let shown = systemPickers.presentMany(DocumentTextImporter.allowedContentTypes, asCopy: true,
             onCancel: { choosingFiles = false },
@@ -1745,12 +1759,16 @@ struct ChatScreen: View {
     }
 
     private func importDocuments(_ urls: [URL], into origin: UUID, projectID: UUID?, removeAfterImport: Bool = false) {
-        guard !urls.isEmpty else { return }
+        guard !urls.isEmpty else {
+            attachmentReport = "没有收到可读取的文件，请重新选择。"
+            return
+        }
         if fileImportThreadID != nil {
             queuedFileImports.append((urls, origin, projectID, removeAfterImport))
             return
         }
         fileImportThreadID = origin
+        fileImportProgress = "正在准备文件…"
         fileImportTask = Task { @MainActor in
             defer {
                 fileImportThreadID = nil
@@ -1772,12 +1790,16 @@ struct ChatScreen: View {
                     details.append("原对话已删除或上锁，剩余文件没有加入其他对话。")
                     break
                 }
+                fileImportProgress = "正在读取 \(index + 1)/\(urls.count)：\(url.lastPathComponent)"
                 if ["png", "jpg", "jpeg", "heic", "heif", "webp", "gif", "bmp", "tif", "tiff"].contains(url.pathExtension.lowercased()),
                    (imagesByThread[origin]?.count ?? 0) < 4,
                    let data = try? await Task.detached(priority: .userInitiated, operation: { try ImageStore.prepared(file: url) }).value,
                    let preview = UIImage(data: data) {
                     guard !Task.isCancelled, let target = store.threads.first(where: { $0.id == origin }),
-                          target.projectID == projectID, !store.isHidden(target), (imagesByThread[origin]?.count ?? 0) < 4 else { break }
+                          target.projectID == projectID, !store.isHidden(target), (imagesByThread[origin]?.count ?? 0) < 4 else {
+                        details.append(Task.isCancelled ? "已取消读取图片。" : "原对话已变更、上锁或图片已满，未添加剩余文件。")
+                        break
+                    }
                     imagesByThread[origin, default: []].append(PendingImage(data: data, preview: preview))
                     successes += 1
                     continue
@@ -1787,7 +1809,6 @@ struct ChatScreen: View {
                     details.append("\(url.lastPathComponent)：单条消息最多附加 5 份文件。")
                     break
                 }
-                fileImportProgress = "正在读取 \(index + 1)/\(urls.count)：\(url.lastPathComponent)"
                 do {
                     let imported = try await DocumentTextImporter.load(url, apiKey: store.apiKey, workspaceRoot: store.workspaceRoot(for: current.projectID))
                     try Task.checkCancellation()
@@ -1811,11 +1832,12 @@ struct ChatScreen: View {
                     details.append("\(url.lastPathComponent)：\(error.localizedDescription)")
                 }
             }
-            if !details.isEmpty || successes < urls.count {
-                let location = origin == store.activeThreadID ? "当前对话" : "原来对话"
-                var report = "已将 \(successes)/\(urls.count) 份文件挂入\(location)的待发送区。"
-                if !details.isEmpty { report += "\n\n" + details.joined(separator: "\n\n") }
-                attachmentReport = report
+            if !details.isEmpty || successes < urls.count || origin != store.activeThreadID {
+                let location = origin == store.activeThreadID ? "当前对话" : "原对话"
+                let summary = successes == 0 ? "未能添加文件" : "已添加 \(successes)/\(urls.count) 份文件到\(location)"
+                let report = ([summary] + details).joined(separator: "\n")
+                // A mixed selection may already have reported staging failures.
+                attachmentReport = [attachmentReport, report].compactMap { $0 }.joined(separator: "\n\n")
             }
         }
     }
@@ -2072,12 +2094,12 @@ struct ChatScreen: View {
     }
 
     @ViewBuilder private var chatStatusNotice: some View {
-        if let issue = store.errorMessage {
-            ComposerNoticeBar(text: issue, actionTitle: "详情", action: { reportDetails = issue },
-                              dismiss: { store.errorMessage = nil })
-        } else if let report = attachmentReport {
+        if let report = attachmentReport {
             ComposerNoticeBar(text: report, actionTitle: "详情", action: { reportDetails = report },
                               dismiss: { attachmentReport = nil })
+        } else if let issue = store.errorMessage {
+            ComposerNoticeBar(text: issue, actionTitle: "详情", action: { reportDetails = issue },
+                              dismiss: { store.errorMessage = nil })
         } else if let incoming = store.pendingShareIntake {
             ComposerNoticeBar(text: "收到「\(incoming.title)」", actionTitle: "查看", action: reviewIncoming)
         } else if let backup = store.unifiedRestorePreview {
@@ -2157,6 +2179,9 @@ struct ChatScreen: View {
                         Spacer(minLength: 4)
                         Button("取消", action: cancelPhotoImport).font(TypeScale.label)
                     }
+                }
+                if choosingFiles {
+                    Text("正在等待所选文件…").font(TypeScale.tiny).foregroundStyle(Ink.ink3)
                 }
                 if fileImportThreadID != nil {
                     HStack(spacing: Space.s) {

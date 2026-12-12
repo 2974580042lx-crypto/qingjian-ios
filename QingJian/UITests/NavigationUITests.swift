@@ -23,6 +23,28 @@ final class NavigationUITests: XCTestCase {
         }
     }
 
+    @MainActor func testDocumentResultAfterPickerDismissalReachesComposer() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-preview", "--preview-empty", "--preview-late-document"]
+        app.launch()
+        let add = app.buttons["chat-attachments"]
+        XCTAssertTrue(add.waitForExistence(timeout: 8))
+        add.tap()
+        let files = app.buttons["chat-add-document"]
+        XCTAssertTrue(files.waitForExistence(timeout: 5))
+        files.tap()
+        // Debug fixture delivers a good and a missing file only after UIKit
+        // dismissal, then removes its source and sends a duplicate Cancel.
+        let card = app.buttons["移除文件 LateSelection"]
+        XCTAssertTrue(card.waitForExistence(timeout: 15), app.debugDescription)
+        let error = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Missing.txt")).firstMatch
+        XCTAssertTrue(error.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["正在等待所选文件…"].exists)
+        app.buttons["发送消息"].tap()
+        XCTAssertTrue(app.staticTexts["这是界面预览中的示例回答。"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(card.exists)
+    }
+
     @MainActor func testSendPhotoFromSystemLibrary() throws {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-preview", "--preview-empty", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
@@ -56,8 +78,11 @@ final class NavigationUITests: XCTestCase {
         XCTAssertTrue(expand.isHittable)
         expand.tap()
         let editor = app.textViews["system-prompt-editor"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
         editor.tap()
         editor.typeText(" unsaved-93")
+        let typed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS %@", "unsaved-93"), object: editor)
+        XCTAssertEqual(XCTWaiter.wait(for: [typed], timeout: 8), .completed)
         let draft = try XCTUnwrap(editor.value as? String)
         XCTAssertTrue(draft.contains("unsaved-93"))
         app.navigationBars.buttons.element(boundBy: 0).tap()
@@ -84,6 +109,7 @@ final class NavigationUITests: XCTestCase {
         app.buttons["聊天与指令"].tap()
         for _ in 0..<12 where !editor.isHittable && !expand.isHittable { app.swipeUp() }
         if expand.isHittable { expand.tap() }
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
         XCTAssertEqual(editor.value as? String, draft, "Changing a font must not discard the unsaved prompt.")
         capture(app, name: "font-change-keeps-settings-draft")
     }

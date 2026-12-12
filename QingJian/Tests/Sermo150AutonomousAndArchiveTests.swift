@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import UniformTypeIdentifiers
 @testable import DeepSeekCore
 
 final class Sermo150AutonomousAndArchiveTests: XCTestCase {
@@ -275,6 +276,30 @@ final class Sermo150AutonomousAndArchiveTests: XCTestCase {
         try epub.write(to: root.appendingPathComponent("书.epub"))
         XCTAssertTrue(try run(root, "document_read", "toc", "书.epub").text.contains("第一章"))
         XCTAssertTrue(try run(root, "document_read", "read_pages", "书.epub").text.contains("章节正文"))
+    }
+
+    func testDocumentPickerAcceptsRegularFilesAndExcludesFolders() {
+        let types = DocumentTextImporter.allowedContentTypes
+        for type in [UTType.plainText, .pdf, .zip, .jpeg, .data] {
+            XCTAssertTrue(types.contains { type.conforms(to: $0) }, "\(type)")
+        }
+        XCTAssertFalse(types.contains { UTType.folder.conforms(to: $0) })
+        XCTAssertFalse(types.contains { UTType.package.conforms(to: $0) })
+    }
+
+    func testPickerInboxMayDisappearBeforeImporterRuns() async throws {
+        let root = try directory()
+        let source = root.appendingPathComponent("原件.txt")
+        try Data("附件正文".utf8).write(to: source)
+        let staged = try IncomingFile.stagePickerCopy(of: source)
+        defer { IncomingFile.cleanupTempCopy(staged) }
+        XCTAssertEqual(staged.lastPathComponent, source.lastPathComponent)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+        try FileManager.default.removeItem(at: source)
+        XCTAssertThrowsError(try IncomingFile.stagePickerCopy(of: source))
+        XCTAssertThrowsError(try IncomingFile.stagePickerCopy(of: root))
+        let imported = try await DocumentTextImporter.load(staged, workspaceRoot: root)
+        XCTAssertTrue(imported.text.contains("附件正文"))
     }
 
     func testPickerStagingKeepsOriginalAndCleansOwnedFolder() throws {
