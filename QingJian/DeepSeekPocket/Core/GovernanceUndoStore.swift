@@ -5,7 +5,12 @@ enum SermoGovernance {
     static var isEnabled: Bool { UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true }
     static let trackedDefaultsKeys = [
         "sermo.appearance.mode", "qingjian.reading.size", "sermo.motion.lightweight",
-        "qingjian.haptics", "sermo.haptics.writing", "sermo.generation.keepAwake"
+        "qingjian.haptics", "sermo.haptics.writing",
+        "sermo.personal.paper", "sermo.personal.accent", "sermo.personal.text",
+        "sermo.personal.spacing", "sermo.personal.margin",
+        BackgroundExecutionSettings.cloudBackgroundKey,
+        BackgroundExecutionSettings.customCloudKey,
+        BackgroundExecutionSettings.keepAwakeKey
     ]
 }
 

@@ -236,7 +236,20 @@ extension AppStore {
                 var updates: [String: Any] = [:]
                 if let mode = AppearanceMode(rawValue: field("appearance")) { updates[AppearanceMode.key] = mode.rawValue }
                 if let size = args["reading_size"] as? Double { updates["qingjian.reading.size"] = min(24, max(13, size)) }
-                for (key,target) in [("lightweight", Motion.lightweightKey),("haptics", Haptic.enabledKey),("keep_awake", BackgroundExecutionSettings.keepAwakeKey)] {
+                for (key, target) in [
+                    ("paper", Personal.paperKey), ("accent", Personal.accentKey),
+                    ("text_tone", Personal.textKey), ("spacing", Personal.spacingKey), ("margin", Personal.marginKey)
+                ] {
+                    let val = field(key)
+                    if !val.isEmpty { updates[target] = val }
+                }
+                for (key, target) in [
+                    ("lightweight", Motion.lightweightKey),
+                    ("haptics", Haptic.enabledKey),
+                    ("keep_awake", BackgroundExecutionSettings.keepAwakeKey),
+                    ("cloud_background", BackgroundExecutionSettings.cloudBackgroundKey),
+                    ("custom_cloud_background", BackgroundExecutionSettings.customCloudKey)
+                ] {
                     if let flag = args[key] as? Bool { updates[target] = flag }
                 }
                 guard !updates.isEmpty else { throw invalid }
@@ -247,7 +260,7 @@ extension AppStore {
                     } ?? Data()
                 }
                 try change(.appearance(before)) {
-                    for (key,value) in updates { UserDefaults.standard.set(value, forKey: key) }
+                    for (key, value) in updates { UserDefaults.standard.set(value, forKey: key) }
                     refreshGovernanceUI()
                 }
             case "update_chat_settings":
@@ -256,13 +269,46 @@ extension AppStore {
                 if let v = args["thinking"] as? Bool { next.thinkingEnabled = v }
                 if let v = args["suggestions"] as? Bool { next.replySuggestionsEnabled = v }
                 if let v = args["turn_router"] as? Bool { next.turnRouter = v }
+                if let v = args["compaction_offer"] as? Bool { next.compactionOffer = v }
                 if let v = args["max_output_tokens"] as? Int { next.maxOutputTokens = v }
                 if let v = args["context_limit"] as? Int { next.contextMessageLimit = v }
+                if let prov = AIProvider(rawValue: field("default_provider")) { next.provider = prov }
+                if let ds = DeepSeekModel(rawValue: field("deepseek_model")) { next.model = ds }
+                if let eff = ThinkingEffort(rawValue: field("effort")) { next.effort = eff }
+                let subModel = field("subscription_model")
+                if !subModel.isEmpty { next.subscriptionModelID = subModel }
+                if let subEff = SubscriptionEffort(rawValue: field("subscription_effort")) { next.subscriptionEffort = subEff }
                 if args["system_prompt"] != nil { next.systemPrompt = try required("system_prompt") }
-                guard next.validated() != old else { throw invalid }
-                try change(.settings(old)) {
-                    settings = next.validated()
-                    guard persistNow() else { settings = old; throw failed }
+
+                var prefUpdates: [String: Any] = [:]
+                for (key, target) in [
+                    ("cloud_background", BackgroundExecutionSettings.cloudBackgroundKey),
+                    ("custom_cloud_background", BackgroundExecutionSettings.customCloudKey),
+                    ("keep_awake", BackgroundExecutionSettings.keepAwakeKey),
+                    ("lightweight", Motion.lightweightKey),
+                    ("haptics", Haptic.enabledKey)
+                ] {
+                    if let flag = args[key] as? Bool { prefUpdates[target] = flag }
+                }
+                let settingsChanged = next.validated() != old
+                guard settingsChanged || !prefUpdates.isEmpty else { throw invalid }
+                if settingsChanged {
+                    try change(.settings(old)) {
+                        settings = next.validated()
+                        guard persistNow() else { settings = old; throw failed }
+                    }
+                }
+                if !prefUpdates.isEmpty {
+                    var before: [String: Data] = [:]
+                    for key in prefUpdates.keys {
+                        before[key] = try UserDefaults.standard.object(forKey: key).map {
+                            try PropertyListSerialization.data(fromPropertyList: $0, format: .binary, options: 0)
+                        } ?? Data()
+                    }
+                    try change(.appearance(before)) {
+                        for (key, value) in prefUpdates { UserDefaults.standard.set(value, forKey: key) }
+                        refreshGovernanceUI()
+                    }
                 }
             case "upsert_prompt_preset", "delete_prompt_preset":
                 let old = systemPromptPresets.first { $0.id == id }

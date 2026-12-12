@@ -6,12 +6,25 @@ enum SermoGovernanceTools {
         let diagnose = ToolSpec(name: "app_diagnose", description: "读取版本、当前模型、上下文、后台状态、工作区和去敏连接诊断。", parameters: ToolSpec.object([], required: []))
         guard emperorEnabled else { return [diagnose] }
         return [diagnose,
-            ToolSpec(name: "sermo_control", description: "查询或修改应用外观、聊天偏好、指令库、手册。修改前自动记录撤回点。", parameters: ToolSpec.object([
+            ToolSpec(name: "sermo_control", description: "查询或修改应用外观、聊天偏好、云端后台托管、模型默认项、指令库、手册。修改前自动记录撤回点。", parameters: ToolSpec.object([
                 ("action","string","get_state/update_appearance/update_chat_settings/upsert_prompt_preset/delete_prompt_preset/upsert_manual_chapter/toggle_manual_chapter/delete_manual_chapter/list_undo/undo_last"),
                 ("id","string","预设或章节 ID，新建可省略"), ("name","string","名称"), ("content","string","正文"), ("hint","string","章节查阅时机"),
                 ("enabled","boolean","章节开关"), ("appearance","string","system/light/dark"), ("reading_size","number","字号 13–24"),
-                ("lightweight","boolean","轻量流畅模式"), ("haptics","boolean","触感反馈"), ("keep_awake","boolean","生成时屏幕常亮"),
+                ("paper","string","底色预设 ivory/white/grey/gruvbox/catppuccin/rosepine/tokyonight 或 #RRGGBB"),
+                ("accent","string","强调色预设 clay/indigo/green/plum/graphite/amber/peach/rose/sky 或 #RRGGBB"),
+                ("text_tone","string","文字色 black/warm/brown 或 #RRGGBB"),
+                ("spacing","string","行距 compact/normal/loose"), ("margin","string","边距 narrow/normal/wide"),
+                ("lightweight","boolean","轻量流畅模式"), ("haptics","boolean","触感反馈"),
+                ("cloud_background","boolean","云端后台托管开关（OpenAI / ChatGPT 订阅）"),
+                ("custom_cloud_background","boolean","自定义兼容端点云端后台托管开关"),
+                ("keep_awake","boolean","生成时屏幕常亮"),
+                ("default_provider","string","默认服务 deepSeek/chatGPT/compatible/colab"),
+                ("deepseek_model","string","DeepSeek 模型 deepseek-flash/deepseek-v4-pro"),
+                ("effort","string","DeepSeek 思考档位 low/high/max"),
+                ("subscription_model","string","ChatGPT 订阅默认模型 slug"),
+                ("subscription_effort","string","ChatGPT 订阅思考档位 automatic/none/minimal/low/medium/high/xhigh"),
                 ("thinking","boolean","深度思考"), ("suggestions","boolean","回复建议"), ("turn_router","boolean","先判断再取用"),
+                ("compaction_offer","boolean","长对话提醒浓缩"),
                 ("max_output_tokens","integer","输出上限"), ("context_limit","integer","上下文消息数"), ("system_prompt","string","默认系统指令")
             ], required: ["action"])),
             ToolSpec(name: "sermo_projects_and_memory", description: "管理已解锁项目、技能和记忆。新记忆必须来自用户原话。", parameters: ToolSpec.object([
