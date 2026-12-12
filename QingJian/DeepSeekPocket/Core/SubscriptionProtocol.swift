@@ -146,6 +146,9 @@ enum SubscriptionError: LocalizedError, Equatable {
             default:
                 if status == 401 { return "ChatGPT 登录已失效，请重新登录。" }
                 if status == 429 { return "ChatGPT 请求暂时受限，请查看用量并稍后重试。" }
+                if status == 400, !code.isEmpty, code != "unknown" {
+                    return "ChatGPT 请求未完成（HTTP 400：\(SermoGovernanceTools.redactSecrets(in: String(code.prefix(240))))），请稍后重试。"
+                }
                 return "ChatGPT 请求未完成（HTTP \(status)），请稍后重试。"
             }
         }
@@ -161,9 +164,24 @@ enum SubscriptionError: LocalizedError, Equatable {
         let error = root?["error"] as? [String: Any]
         let code = (error?["code"] as? String) ?? (error?["type"] as? String) ?? (root?["error"] as? String) ?? "unknown"
         if status == 400 {
-            let detail = [code, error?["param"] as? String, error?["message"] as? String, root?["message"] as? String].compactMap { $0 }.joined(separator: " ")
+            let message = (error?["message"] as? String)
+                ?? (root?["message"] as? String)
+                ?? (root?["detail"] as? String)
+                ?? ((root?["detail"] as? [String: Any])?["message"] as? String)
+                ?? String(data: data.prefix(512), encoding: .utf8)
+            let detail = [code, error?["param"] as? String, message].compactMap { $0 }.joined(separator: " ")
             if BackgroundExecutionSettings.refusesStorage(detail) { return .service("background_unsupported", status) }
-            if detail.lowercased().contains("summary") { return .service("summary_unsupported", status) }
+            let lower = detail.lowercased()
+            if lower.contains("summary") || lower.contains("summaries") || lower.contains("verified") || lower.contains("organization") {
+                return .service("summary_unsupported", status)
+            }
+            if let message {
+                let clean = message.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty {
+                    let combined = (code == "unknown" || clean.lowercased().contains(code.lowercased())) ? clean : "\(code) - \(clean)"
+                    return .service(SermoGovernanceTools.redactSecrets(in: String(combined.prefix(240))), status)
+                }
+            }
         }
         return .service(code, status)
     }
@@ -355,7 +373,8 @@ struct SubscriptionRequest: Encodable, Sendable {
         let summary: String?
     }
     init(request: ChatRequest, model: String, effort: SubscriptionEffort = .automatic, summary: Bool = false,
-         nativeWebSearch: Bool = false, nativeImageGeneration: Bool = false, cloudBackground: Bool = false) {
+         nativeWebSearch: Bool = false, nativeImageGeneration: Bool = false, cloudBackground: Bool = false,
+         includeEncryptedReasoning: Bool = true) {
         self.model = model
         self.store = cloudBackground
         self.background = cloudBackground ? true : nil
@@ -393,7 +412,7 @@ struct SubscriptionRequest: Encodable, Sendable {
             }
             return false
         }
-        if hasOpaqueReasoningInInput || (builtReasoning != nil && builtTools != nil) {
+        if includeEncryptedReasoning && (hasOpaqueReasoningInInput || (builtReasoning != nil && builtTools != nil)) {
             include = ["reasoning.encrypted_content"]
         } else {
             include = nil

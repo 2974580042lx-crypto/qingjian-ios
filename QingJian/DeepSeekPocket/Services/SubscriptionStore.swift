@@ -279,6 +279,9 @@ final class SubscriptionStore: NSObject, ObservableObject, ASWebAuthenticationPr
         let capability = accountLabel + "|" + model
         var asksSummary = summary && !summaryRefused
         var asksBackground = cloudBackground && !backgroundRefused.contains(capability)
+        var asksEncryptedReasoning = true
+        var retriedWithoutBackground = false
+        var retriedWithoutSummary = false
         var token = access
         var refreshed = false
         let received = ReceivedFlag()
@@ -289,19 +292,30 @@ final class SubscriptionStore: NSObject, ObservableObject, ASWebAuthenticationPr
                     try await api.stream(
                         SubscriptionRequest(request: request, model: model, effort: effort, summary: asksSummary,
                                             nativeWebSearch: nativeWebSearch, nativeImageGeneration: nativeImageGeneration,
-                                            cloudBackground: asksBackground),
+                                            cloudBackground: asksBackground,
+                                            includeEncryptedReasoning: asksEncryptedReasoning),
                         accessToken: token, onProgress: onProgress
                     ) { event in received.value = true; onEvent(event) }
+                    if retriedWithoutBackground { backgroundRefused.insert(capability) }
+                    if retriedWithoutSummary { summaryRefused = true }
                     return
                 } catch SubscriptionError.service(_, 401) where !received.value && !refreshed {
                     refreshed = true
                     token = try await validAccessToken(forceRefresh: true)
-                } catch SubscriptionError.service(let code, 400) where !received.value && asksBackground && BackgroundExecutionSettings.refusesStorage(code) {
-                    backgroundRefused.insert(capability)
+                } catch SubscriptionError.service(let code, 400) where !received.value && asksBackground {
                     asksBackground = false
-                } catch SubscriptionError.service(let code, 400) where !received.value && asksSummary && code.contains("summary") {
-                    summaryRefused = true
+                    retriedWithoutBackground = true
+                    if BackgroundExecutionSettings.refusesStorage(code) {
+                        backgroundRefused.insert(capability)
+                    }
+                } catch SubscriptionError.service(let code, 400) where !received.value && asksSummary {
                     asksSummary = false
+                    retriedWithoutSummary = true
+                    if code.contains("summary") {
+                        summaryRefused = true
+                    }
+                } catch SubscriptionError.service(_, 400) where !received.value && asksEncryptedReasoning {
+                    asksEncryptedReasoning = false
                 }
             }
         } catch {

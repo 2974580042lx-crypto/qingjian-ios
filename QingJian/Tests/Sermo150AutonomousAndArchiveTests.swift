@@ -392,6 +392,17 @@ final class Sermo150AutonomousAndArchiveTests: XCTestCase {
         XCTAssertFalse(BackgroundExecutionSettings.refusesStorage("invalid max_output_tokens"))
         XCTAssertFalse(BackgroundExecutionSettings.refusesStorage("restore failed"))
         XCTAssertTrue(BackgroundExecutionSettings.refusesStorage("unsupported parameter: store"))
+        XCTAssertTrue(BackgroundExecutionSettings.refusesStorage("Zero data retention is required"))
+        XCTAssertEqual(
+            SubscriptionError.response(Data(#"{"detail":"Store must be set to false"}"#.utf8), status: 400),
+            .service("background_unsupported", 400)
+        )
+        XCTAssertEqual(
+            SubscriptionError.response(Data(#"{"error":{"code":"invalid_value","message":"Your organization must be verified to generate reasoning summaries"}}"#.utf8), status: 400),
+            .service("summary_unsupported", 400)
+        )
+        let custom400 = SubscriptionError.response(Data(#"{"error":{"code":"bad_param","message":"Custom rejection detail"}}"#.utf8), status: 400)
+        XCTAssertTrue(custom400.localizedDescription.contains("Custom rejection detail"))
         XCTAssertTrue(ChatMessage(role: .assistant, reasoning: "思考", state: .failed).canResume)
         XCTAssertTrue(ChatMessage(role: .assistant, finishReason: "length").canResume)
     }

@@ -318,7 +318,8 @@ struct CompatibleResponsesRequest: Encodable, Sendable {
         includeSummary: Bool = true,
         maxOutputTokens: Int? = nil,
         toolsEnabled: Bool = true,
-        cloudBackground: Bool = false
+        cloudBackground: Bool = false,
+        includeEncryptedReasoning: Bool = true
     ) {
         self.model = model
         self.store = cloudBackground
@@ -376,7 +377,7 @@ struct CompatibleResponsesRequest: Encodable, Sendable {
             }
             return false
         }
-        if hasOpaqueReasoningInInput || (isReasoningModel && builtTools != nil && effort != .none) {
+        if includeEncryptedReasoning && (hasOpaqueReasoningInInput || (isReasoningModel && builtTools != nil && effort != .none)) {
             include = ["reasoning.encrypted_content"]
         } else {
             include = nil
@@ -519,7 +520,7 @@ final class CompatibleEndpointClient: @unchecked Sendable {
         }
     }
 
-    func responsesRequest(from chatRequest: ChatRequest, includeSummary: Bool = true, cloudBackground: Bool? = nil) -> CompatibleResponsesRequest {
+    func responsesRequest(from chatRequest: ChatRequest, includeSummary: Bool = true, cloudBackground: Bool? = nil, includeEncryptedReasoning: Bool = true) -> CompatibleResponsesRequest {
         CompatibleResponsesRequest(
             request: chatRequest,
             model: model,
@@ -527,7 +528,8 @@ final class CompatibleEndpointClient: @unchecked Sendable {
             includeSummary: includeSummary,
             maxOutputTokens: maxOutputTokens,
             toolsEnabled: toolsEnabled,
-            cloudBackground: cloudBackground ?? self.cloudBackground
+            cloudBackground: cloudBackground ?? self.cloudBackground,
+            includeEncryptedReasoning: includeEncryptedReasoning
         )
     }
 
@@ -621,7 +623,7 @@ final class CompatibleEndpointClient: @unchecked Sendable {
         onEvent: @escaping @MainActor (StreamEvent) -> Void
     ) async throws {
         if effectiveWireProtocol() == .openAIResponses {
-            try await streamResponses(chatRequest, includeSummary: true, cloudBackground: cloudBackground, onProgress: onProgress, onEvent: onEvent)
+            try await streamResponses(chatRequest, includeSummary: true, cloudBackground: cloudBackground, includeEncryptedReasoning: true, onProgress: onProgress, onEvent: onEvent)
         } else {
             try await streamChatCompletions(chatRequest, onProgress: onProgress, onEvent: onEvent)
         }
@@ -631,11 +633,12 @@ final class CompatibleEndpointClient: @unchecked Sendable {
         _ chatRequest: ChatRequest,
         includeSummary: Bool,
         cloudBackground: Bool,
+        includeEncryptedReasoning: Bool,
         onProgress: (@MainActor (ChatStreamProgress) -> Void)?,
         onEvent: @escaping @MainActor (StreamEvent) -> Void
     ) async throws {
         let url = baseURL.appendingPathComponent("responses")
-        let payload = responsesRequest(from: chatRequest, includeSummary: includeSummary, cloudBackground: cloudBackground)
+        let payload = responsesRequest(from: chatRequest, includeSummary: includeSummary, cloudBackground: cloudBackground, includeEncryptedReasoning: includeEncryptedReasoning)
         let encoded = try JSONEncoder().encode(payload)
         var req = try request(url, bodyData: encoded)
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
@@ -654,17 +657,19 @@ final class CompatibleEndpointClient: @unchecked Sendable {
                 errorText += line
                 if errorText.count > 1024 { break }
             }
-            let lowerError = errorText.lowercased()
             // If endpoint rejects background/store mode, transparently fall back to foreground stream.
-            if http.statusCode == 400 && cloudBackground
-                && BackgroundExecutionSettings.refusesStorage(lowerError) {
-                try await streamResponses(chatRequest, includeSummary: includeSummary, cloudBackground: false, onProgress: onProgress, onEvent: onEvent)
+            if http.statusCode == 400 && cloudBackground {
+                try await streamResponses(chatRequest, includeSummary: includeSummary, cloudBackground: false, includeEncryptedReasoning: includeEncryptedReasoning, onProgress: onProgress, onEvent: onEvent)
                 return
             }
-            // Some unverified OpenAI API orgs reject reasoning.summary="auto" with HTTP 400; retry cleanly without summary.
-            if http.statusCode == 400 && includeSummary && payload.reasoning?.summary != nil
-                && (lowerError.contains("summary") || lowerError.contains("verified") || lowerError.contains("organization")) {
-                try await streamResponses(chatRequest, includeSummary: false, cloudBackground: cloudBackground, onProgress: onProgress, onEvent: onEvent)
+            // Some unverified OpenAI API orgs or models reject reasoning.summary="auto" with HTTP 400; retry cleanly without summary.
+            if http.statusCode == 400 && includeSummary && payload.reasoning?.summary != nil {
+                try await streamResponses(chatRequest, includeSummary: false, cloudBackground: cloudBackground, includeEncryptedReasoning: includeEncryptedReasoning, onProgress: onProgress, onEvent: onEvent)
+                return
+            }
+            // If endpoint rejects encrypted reasoning include, retry once without include.
+            if http.statusCode == 400 && includeEncryptedReasoning && payload.include != nil {
+                try await streamResponses(chatRequest, includeSummary: includeSummary, cloudBackground: cloudBackground, includeEncryptedReasoning: false, onProgress: onProgress, onEvent: onEvent)
                 return
             }
             if !errorText.isEmpty {

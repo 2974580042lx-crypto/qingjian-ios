@@ -4,7 +4,7 @@ enum BackgroundExecutionSettings {
     static let cloudBackgroundKey = "sermo.background.cloudResponses"
     static let customCloudKey = "sermo.background.customEndpoint"
     static func refusesStorage(_ detail: String) -> Bool {
-        detail.range(of: #"(?i)(?:^|[^a-z0-9])(?:background|store)(?:$|[^a-z0-9])"#, options: .regularExpression) != nil
+        detail.range(of: #"(?i)(?:^|[^a-z0-9])(?:background|store|zdr|stateless)(?:$|[^a-z0-9])|zero\s+data\s+retention"#, options: .regularExpression) != nil
     }
     static let keepAwakeKey = "sermo.generation.keepAwake"
 
