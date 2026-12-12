@@ -6,7 +6,7 @@ final class NavigationUITests: XCTestCase {
         app.launchArguments = ["--ui-preview", "--preview-empty", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
         let add = app.buttons["chat-attachments"]
-        for id in ["chat-add-photos", "chat-add-document", "chat-add-photos"] {
+        for id in ["chat-add-document", "chat-add-photos", "chat-add-document", "chat-add-photos"] {
             XCTAssertTrue(add.waitForExistence(timeout: 8))
             add.tap()
             let action = app.buttons[id]
@@ -33,8 +33,8 @@ final class NavigationUITests: XCTestCase {
         let files = app.buttons["chat-add-document"]
         XCTAssertTrue(files.waitForExistence(timeout: 5))
         files.tap()
-        // Debug fixture delivers a good and a missing file only after UIKit
-        // dismissal, then removes its source and sends a duplicate Cancel.
+        // Deliver a good and a missing file after the importer binding
+        // clears, then send a duplicate Cancel during staging.
         let card = app.buttons["移除文件 LateSelection"]
         XCTAssertTrue(card.waitForExistence(timeout: 15), app.debugDescription)
         let error = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Missing.txt")).firstMatch
@@ -77,8 +77,10 @@ final class NavigationUITests: XCTestCase {
         for _ in 0..<12 where !expand.isHittable { app.swipeUp() }
         XCTAssertTrue(expand.isHittable)
         expand.tap()
-        let editor = app.textViews["system-prompt-editor"]
-        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        // Xcode 26 may expose the same editor as a TextField or TextView.
+        let editor = app.descendants(matching: .any).matching(identifier: "system-prompt-editor").firstMatch
+        for _ in 0..<3 where !editor.isHittable { app.swipeUp() }
+        XCTAssertTrue(editor.waitForExistence(timeout: 8), app.debugDescription)
         editor.tap()
         editor.typeText(" unsaved-93")
         let typed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS %@", "unsaved-93"), object: editor)
@@ -109,7 +111,8 @@ final class NavigationUITests: XCTestCase {
         app.buttons["聊天与指令"].tap()
         for _ in 0..<12 where !editor.isHittable && !expand.isHittable { app.swipeUp() }
         if expand.isHittable { expand.tap() }
-        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        for _ in 0..<3 where !editor.isHittable { app.swipeUp() }
+        XCTAssertTrue(editor.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertEqual(editor.value as? String, draft, "Changing a font must not discard the unsaved prompt.")
         capture(app, name: "font-change-keeps-settings-draft")
     }

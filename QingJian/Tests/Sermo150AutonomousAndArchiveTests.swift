@@ -287,19 +287,59 @@ final class Sermo150AutonomousAndArchiveTests: XCTestCase {
         XCTAssertFalse(types.contains { UTType.package.conforms(to: $0) })
     }
 
-    func testPickerInboxMayDisappearBeforeImporterRuns() async throws {
+    @MainActor func testImporterDeliversOnceAfterBindingClearsAndDuringStaging() async throws {
         let root = try directory()
         let source = root.appendingPathComponent("原件.txt")
         try Data("附件正文".utf8).write(to: source)
-        let staged = try IncomingFile.stagePickerCopy(of: source)
-        defer { IncomingFile.cleanupTempCopy(staged) }
+        let session = DocumentImportSession()
+        let done = expectation(description: "Delivered a private copy")
+        var copies: [URL] = []
+        var problems: [String] = []
+        var cancellations = 0
+        XCTAssertTrue(session.open([.data], multiple: true, asCopy: true,
+                                   onCancel: { cancellations += 1 }, onError: { problems.append($0) }) { urls in
+            copies += urls
+            done.fulfill()
+        })
+        defer { copies.forEach { IncomingFile.cleanupTempCopy($0) } }
+        session.isPresented = false
+        XCTAssertTrue(session.active)
+        session.receive(.success([source, root.appendingPathComponent("missing.txt")]))
+        session.cancel()
+        session.receive(.success([source]))
+        await fulfillment(of: [done], timeout: 8)
+        XCTAssertFalse(session.active)
+        XCTAssertEqual(cancellations, 0)
+        XCTAssertEqual(problems.count, 1)
+        XCTAssertTrue(problems.first?.contains("missing.txt") == true)
+        XCTAssertEqual(copies.count, 1)
+        let staged = try XCTUnwrap(copies.first)
         XCTAssertEqual(staged.lastPathComponent, source.lastPathComponent)
+        XCTAssertNotEqual(staged, source)
         XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
         try FileManager.default.removeItem(at: source)
-        XCTAssertThrowsError(try IncomingFile.stagePickerCopy(of: source))
-        XCTAssertThrowsError(try IncomingFile.stagePickerCopy(of: root))
         let imported = try await DocumentTextImporter.load(staged, workspaceRoot: root)
         XCTAssertTrue(imported.text.contains("附件正文"))
+    }
+
+    @MainActor func testImporterDistinguishesCancellationFromEmptyAndFailedResults() {
+        let session = DocumentImportSession()
+        var errors = [String]()
+        var cancellations = 0
+        for index in 0..<3 {
+            XCTAssertTrue(session.open([.data], multiple: false, asCopy: true,
+                                       onCancel: { cancellations += 1 }, onError: { errors.append($0) }) { _ in
+                XCTFail("Unexpected selection")
+            })
+            session.isPresented = false
+            if index == 0 { session.cancel() }
+            if index == 1 { session.receive(.success([])) }
+            if index == 2 { session.receive(.failure(ImportFailure("provider failed"))) }
+            XCTAssertFalse(session.active)
+        }
+        XCTAssertEqual(cancellations, 1)
+        XCTAssertEqual(errors.count, 2)
+        XCTAssertTrue(errors.last?.contains("provider failed") == true)
     }
 
     func testPickerStagingKeepsOriginalAndCleansOwnedFolder() throws {
